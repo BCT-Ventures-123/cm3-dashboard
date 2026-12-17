@@ -801,6 +801,14 @@ function pnlTable(d, title) {
   return h + '</tbody></table></div>';
 }
 
+// The screen and the download must always ask for the same thing.
+function pnlQuery() {
+  const q = new URLSearchParams({ from: pnlFrom, to: pnlTo,
+                                  product: pnlProduct });
+  if (pnlAcc) q.set('account', pnlAcc);
+  return q.toString();
+}
+
 async function loadPnl() {
   const el = document.getElementById('content');
   const seq = newLoad();
@@ -832,8 +840,7 @@ async function loadPnl() {
   el.innerHTML = '<div class="loading"><div class="spinner"></div>' +
     '<div class="loading-text">Building CM3 P&amp;L&hellip;</div></div>';
 
-  const q = new URLSearchParams({ from: pnlFrom, to: pnlTo, product: pnlProduct });
-  if (pnlAcc) q.set('account', pnlAcc);
+  const q = new URLSearchParams(pnlQuery());
   let d;
   try {
     const r = await fetch('/api/cm3/pnl?' + q);
@@ -860,6 +867,13 @@ async function loadPnl() {
     </select></div>` +
     `<div><label>&nbsp;</label><a href="/cm3-config" class="tab"
        style="text-decoration:none;display:inline-block">Rate config</a></div>` +
+    // Downloads exactly what is on screen: same columns, same per-day
+    // TOTAL lines, same "rate not set" where a rate is missing. A plain
+    // href, not a fetch+blob, so the browser saves it straight to disk.
+    `<div><label>&nbsp;</label><a href="/api/cm3/pnl.xlsx?${pnlQuery()}"
+       class="tab" style="text-decoration:none;display:inline-block"
+       title="Download this P&amp;L as Excel, laid out the way it is here"
+       download>&#11015; Excel</a></div>` +
     '</div>';
 
   if (d.missing_rates && d.missing_rates.length) {
