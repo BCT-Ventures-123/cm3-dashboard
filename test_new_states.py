@@ -113,6 +113,28 @@ ok("'Madhya Pradesh' in the STATES array", "'Madhya Pradesh'" in page, True)
 ok("'Chhattisgarh' in the STATES array", "'Chhattisgarh'" in page, True)
 
 print()
+print('-- 8. real pincodes land in the new buckets (order attribution)')
+# This is the half that decides ORDERS. A Shopify order with no UTM takes
+# its state from the pincode, so the mapping above is only half the job:
+# the real pincode table has to agree. 151,009 rows, loaded from
+# pins.json.bz2, no database needed.
+from cm3_engine import get_pincode_db
+pg = get_pincode_db()
+s2g = {st: g for g, sts in C.STATE_GROUPS.items() for st in sts}
+for st, g in C.REDIR_STATES.items():
+    s2g[st] = g
+buckets = pg.assign(b=pg.State.map(s2g))
+for state, want in [('MADHYA PRADESH', 'MP'), ('CHHATTISGARH', 'CG'),
+                    ('BIHAR', 'BR'), ('JHARKHAND', 'BR'),
+                    ('MAHARASHTRA', 'MH')]:
+    sub = buckets[buckets.State == state]
+    got = sub.b.iloc[0] if len(sub) else 'STATE MISSING'
+    ok(f'{state} pincodes -> {want}', got, want)
+# Neither new bucket may be empty, or the row would never appear at all.
+ok('MP has pincodes', bool((buckets.b == 'MP').sum()), True)
+ok('CG has pincodes', bool((buckets.b == 'CG').sum()), True)
+
+print()
 if FAILS:
     print(f"{len(FAILS)} FAILURE(S): {FAILS}")
     sys.exit(1)
