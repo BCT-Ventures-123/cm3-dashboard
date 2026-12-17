@@ -95,6 +95,9 @@ STATE_ALIASES = {
     'RJ': 'Rajasthan', 'RM': 'Rajasthan', 'RAJASTHAN': 'Rajasthan',
     'APTS': 'APTS', 'AP': 'APTS', 'TS': 'APTS', 'TELANGANA': 'APTS',
     'HYD': 'APTS', 'HYDERABAD': 'APTS', 'ANDHRA PRADESH': 'APTS',
+    'MP': 'Madhya Pradesh', 'MADHYA PRADESH': 'Madhya Pradesh',
+    'CG': 'Chhattisgarh', 'CHHATTISGARH': 'Chhattisgarh',
+    'CHATTISGARH': 'Chhattisgarh',
 }
 
 # "MA 1" and "Acc 1" are the same account as "MA1".

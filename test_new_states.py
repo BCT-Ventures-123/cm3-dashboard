@@ -1,0 +1,119 @@
+"""Madhya Pradesh and Chhattisgarh are states, not parts of other states.
+
+Both used to be folded away: Chhattisgarh inside the BR bucket, Madhya
+Pradesh redirected to MH. A folded state reports plausible numbers under
+the wrong name, so this checks the un-folding is complete AND that no
+campaign that already resolved somewhere now resolves somewhere else --
+"mp_wb" and "mp_br" are real campaign-name fragments and a careless
+\\bmp\\b would have stolen them.
+"""
+
+import sys
+
+import config as C
+from cm3_engine import classify_campaign_state
+from cm3_import import norm_state
+
+FAILS = []
+
+
+def ok(label, got, want):
+    good = got == want
+    print(f"{'ok  ' if good else 'FAIL'} {label:<50} {got!r} vs {want!r}")
+    if not good:
+        FAILS.append(label)
+
+
+print('-- 1. both states exist end to end')
+ok('MP label', C.STATE_LABELS.get('MP'), 'Madhya Pradesh')
+ok('CG label', C.STATE_LABELS.get('CG'), 'Chhattisgarh')
+ok('MP reverse lookup', C.STATE_ABBR.get('Madhya Pradesh'), 'MP')
+ok('CG reverse lookup', C.STATE_ABBR.get('Chhattisgarh'), 'CG')
+ok('MP in display order', 'MP' in C.STATE_ORDER, True)
+ok('CG in display order', 'CG' in C.STATE_ORDER, True)
+
+print()
+print('-- 2. they are no longer folded into a neighbour')
+ok('Chhattisgarh out of the BR bucket',
+   'CHHATTISGARH' in C.STATE_GROUPS['BR'], False)
+ok('Bihar bucket is Bihar and Jharkhand',
+   C.STATE_GROUPS['BR'], ['BIHAR', 'JHARKHAND'])
+ok('Madhya Pradesh no longer redirects',
+   'MADHYA PRADESH' in C.REDIR_STATES, False)
+ok('MP has its own bucket', C.STATE_GROUPS.get('MP'), ['MADHYA PRADESH'])
+ok('CG has its own bucket', C.STATE_GROUPS.get('CG'), ['CHHATTISGARH'])
+
+print()
+print('-- 3. no real state lands in two buckets')
+seen, dupes = {}, []
+for g, sts in C.STATE_GROUPS.items():
+    for st in sts:
+        if st in seen:
+            dupes.append((st, seen[st], g))
+        seen[st] = g
+for st in C.REDIR_STATES:
+    if st in seen:
+        dupes.append((st, seen[st], 'REDIR_STATES'))
+ok('every state has exactly one bucket', dupes, [])
+
+print()
+print('-- 4. campaign names route to the new states')
+for name, want in [
+    ('MP Camp Intent CPT 34-64', 'MP'),
+    ('Madhya Pradesh ABO', 'MP'),
+    ('Indore broad targeting', 'MP'),
+    ('Bhopal AT retarget', 'MP'),
+    ('CG Camp 1', 'CG'),
+    ('Chhattisgarh intent', 'CG'),
+    ('Chattisgarh misspelt', 'CG'),
+    ('Raipur ABO', 'CG'),
+]:
+    ok(f'{name!r}', classify_campaign_state(name), want)
+
+print()
+print('-- 5. nothing that already resolved has moved')
+# These are the collisions worth fearing. mp_wb / mp_br are existing
+# fragments; an explicit state must still beat the language fallback.
+for name, want in [
+    ('MP_WB_Darjeeling', 'WB'),
+    ('mp_br_patna', 'BR'),
+    ('AT Hindi broad', 'NCR'),
+    ('Eng creative test', 'NCR'),
+    ('Bihar 17 ABO Intent', 'BR'),
+    ('JH Jharkhand camp', 'BR'),
+    ('Rajasthan jaipur', 'RJ'),
+    ('Maharashtra mumbai marathi', 'MH'),
+    ('Delhi NCR diwali sale', 'NCR'),
+    ('UP lucknow bhojpuri', 'UP'),
+    ('Kerala malayalam', 'KL'),
+    ('TN tamil', 'TN'),
+    ('APTS hyderabad', 'APTS'),
+    ('bengalore kannada', 'KA'),
+    ('West Bengal kolkata bengali', 'WB'),
+]:
+    ok(f'{name!r} unchanged', classify_campaign_state(name), want)
+
+print()
+print('-- 6. the imported baseline speaks the same names')
+for raw, want in [
+    ('MP', 'Madhya Pradesh'),
+    ('MADHYA PRADESH', 'Madhya Pradesh'),
+    ('CG', 'Chhattisgarh'),
+    ('CHHATTISGARH', 'Chhattisgarh'),
+    ('CHATTISGARH', 'Chhattisgarh'),
+    ('BIHAR', 'Bihar'),
+]:
+    ok(f'norm_state({raw!r})', norm_state(raw), want)
+
+print()
+print('-- 7. the filter dropdown offers them')
+import io
+page = io.open('cm3_config_page.py', encoding='utf-8').read()
+ok("'Madhya Pradesh' in the STATES array", "'Madhya Pradesh'" in page, True)
+ok("'Chhattisgarh' in the STATES array", "'Chhattisgarh'" in page, True)
+
+print()
+if FAILS:
+    print(f"{len(FAILS)} FAILURE(S): {FAILS}")
+    sys.exit(1)
+print('Madhya Pradesh and Chhattisgarh are wired through everywhere')

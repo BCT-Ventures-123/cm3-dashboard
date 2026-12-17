@@ -61,7 +61,14 @@ STATE_GROUPS = {
     'MH': ['MAHARASHTRA'],
     'NCR': ['DELHI', 'HARYANA', 'PUNJAB', 'CHANDIGARH', 'UTTARAKHAND', 'HIMACHAL PRADESH', 'JAMMU AND KASHMIR', 'LADAKH'],
     'UP': ['UTTAR PRADESH'],
-    'BR': ['BIHAR', 'CHHATTISGARH', 'JHARKHAND'],
+    'BR': ['BIHAR', 'JHARKHAND'],
+    # Chhattisgarh used to be counted inside BR and Madhya Pradesh was
+    # redirected to MH. Both are targeted in their own right from
+    # 2026-12-17, so they get their own buckets -- a state folded into a
+    # neighbour reports plausible numbers under the wrong name, which is
+    # worse than reporting none.
+    'MP': ['MADHYA PRADESH'],
+    'CG': ['CHHATTISGARH'],
     'WB': ['WEST BENGAL', 'ODISHA', 'ASSAM', 'ARUNACHAL PRADESH', 'MEGHALAYA', 'TRIPURA', 'MIZORAM', 'MANIPUR', 'NAGALAND', 'SIKKIM', 'ANDAMAN AND NICOBAR ISLANDS'],
     'KA': ['KARNATAKA'],
     'TN': ['TAMIL NADU', 'PUDUCHERRY'],
@@ -70,7 +77,7 @@ STATE_GROUPS = {
     'TELANGANA': ['TELANGANA'],
 }
 
-REDIR_STATES = {'RAJASTHAN': 'MH', 'MADHYA PRADESH': 'MH', 'GUJARAT': 'MH', 'GOA': 'MH'}
+REDIR_STATES = {'RAJASTHAN': 'MH', 'GUJARAT': 'MH', 'GOA': 'MH'}
 
 NCR_UP_DISTRICTS = {'MEERUT', 'BULANDSHAHR', 'MUZAFFARNAGAR', 'HAPUR', 'SHAMLI', 'GHAZIABAD', 'GAUTAM BUDDHA NAGAR', 'BAGHPAT'}
 
@@ -80,11 +87,13 @@ STATE_LABELS = {
     'TS': 'Telangana', 'KA': 'Karnataka', 'TN': 'Tamil Nadu',
     'KL': 'Kerala', 'BR': 'Bihar', 'JH': 'Jharkhand',
     'APTS': 'APTS', 'RJ': 'Rajasthan',
+    'MP': 'Madhya Pradesh', 'CG': 'Chhattisgarh',
 }
 
 STATE_ABBR = {v: k for k, v in STATE_LABELS.items()}
 
-STATE_ORDER = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'APTS', 'RJ']
+STATE_ORDER = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'MP', 'CG',
+               'APTS', 'RJ']
 
 # Product bucket is decided by the CAMPAIGN NAME, not the ad set name and not
 # the product on the order: every order attributed to a campaign is counted
@@ -105,6 +114,8 @@ CAMPAIGN_STATE_PATTERNS = [
     (r"\btn\b|tamil", "TN"), (r"\bkl\b|kerala|malayalam", "KL"),
     (r"\bkn\b|kar|bengal?ore|belgaum|kannada", "KA"),
     (r"bihar|\bbr\b|mp_br|_br_", "BR"), (r"\bjh\b|jharkhand", "BR"),
+    (r"madhya\s*pradesh|\bmp\b|bhopal|indore|gwalior|jabalpur", "MP"),
+    (r"chhattisgarh|chattisgarh|\bcg\b|raipur|bilaspur", "CG"),
     (r"\bhin\b|hindi\b|hindi |hindi", "NCR"),
     (r"\beng\b|english\b| eng | hin ", "NCR"),
 ]
