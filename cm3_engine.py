@@ -19,6 +19,7 @@ from config import (
     FA3_CM3, FA3_BRACKET_PATTERNS, FA3_BRACKET_FALLBACK, FA3_BRACKETS,
     FA3_BRACKET_LABELS,
     canonical_state, STATE_CANONICAL,
+    fold_pre_split,
 )
 
 _MILK_RX = re.compile(CAMPAIGN_MILK_PATTERNS, re.I)
@@ -87,13 +88,19 @@ def haversine(lat, lon, arr):
 _DELHI_RX = re.compile(r'delhi|\bdl\b|\bncr\b')
 
 
-def classify_campaign_state(name):
+def classify_campaign_state(name, day=None):
+    """The state a campaign's spend is filed under.
+
+    `day` matters because a state can be newer than the data. Before
+    STATE_SPLIT_FROM an MP or CG campaign was reported inside MH or BR,
+    and reopening such a day must not restate it.
+    """
     t = name.lower()
     if _DELHI_RX.search(t):
         return 'NCR'
     for pat, st in CAMPAIGN_STATE_PATTERNS:
         if re.search(pat, t):
-            return st
+            return fold_pre_split(st, day)
     return 'NCR'
 
 
@@ -113,7 +120,7 @@ def classify_fa3_bracket(name):
     return FA3_BRACKET_FALLBACK
 
 
-def campaign_segment(account_cm3, name):
+def campaign_segment(account_cm3, name, day=None):
     """The code a campaign's spend and orders are filed under.
 
     Every account but FA3 is filed by state. FA3 is filed by bracket, and
@@ -122,7 +129,7 @@ def campaign_segment(account_cm3, name):
     """
     if account_cm3 == FA3_CM3:
         return classify_fa3_bracket(name)
-    return classify_campaign_state(name)
+    return classify_campaign_state(name, day)
 
 
 def classify_campaign_kind(name):
@@ -324,7 +331,7 @@ def state_candidates(present):
     return order + extra
 
 
-def build_campaign_dict(spend_rows):
+def build_campaign_dict(spend_rows, day=None):
     """Build campaign dictionary from spend data.
     Returns list of campaign tuples: (cid, acc, state, kind, spend, 'Active', name)
     """
@@ -333,7 +340,7 @@ def build_campaign_dict(spend_rows):
         cid = r['campaign_id']
         acc_name = r['account']
         cm3_acc = NAME_TO_CM3.get(acc_name, acc_name)
-        state = campaign_segment(cm3_acc, r['campaign_name'])
+        state = campaign_segment(cm3_acc, r['campaign_name'], day)
         kind = classify_campaign_kind(r['campaign_name'])
 
         key = (cid, kind)
@@ -417,7 +424,8 @@ def process_orders(orders_data, campaign_list, date_str):
     df['cid'] = df['Note Attributes'].apply(lambda s: (rx.search(str(s)).group(1) if rx.search(str(s)) else None))
     df['cid_known'] = df.cid.isin(CID)
     df['acc'] = df.cid.map(lambda c: CID[c][1] if c in CID else None)
-    df['state'] = df.cid.map(lambda c: CID[c][2] if c in CID else None)
+    df['state'] = df.cid.map(
+        lambda c: fold_pre_split(CID[c][2], date_str) if c in CID else None)
     df['src'] = np.where(df.cid.isna(), 'non-utm', np.where(df.cid_known, 'utm', 'unknown-cid'))
 
     # The campaign decides the bucket: an order attributed to a campaign is
@@ -515,7 +523,10 @@ def process_orders(orders_data, campaign_list, date_str):
             return 'HYD' if pin.startswith('500') else 'TS'
         if g == 'UP' and str(pin_meta.loc[pin, 'District']).upper() in NCR_UP_DISTRICTS:
             return 'NCR'
-        return g
+        # An order's state comes from its pincode, so a day before
+        # STATE_SPLIT_FROM must still report MP inside MH and CG inside
+        # BR -- the pincode has not changed, but what we called it has.
+        return fold_pre_split(g, date_str)
 
     def locate(r):
         pin = re.sub(r'\D', '', str(r['Shipping Zip']))[:6]
@@ -578,7 +589,7 @@ def process_orders(orders_data, campaign_list, date_str):
         if best is None:
             continue
 
-        df.at[i, 'state'] = best
+        df.at[i, 'state'] = fold_pre_split(best, date_str)
 
         if r['src'] == 'unknown-cid':
             cid_val = str(r['cid'])
@@ -600,14 +611,14 @@ def process_orders(orders_data, campaign_list, date_str):
     return final
 
 
-def build_campaign_dict_hourly(hourly_spend_rows):
+def build_campaign_dict_hourly(hourly_spend_rows, day=None):
     """Build campaign dict per hour from hourly spend data.
     Returns dict: hour -> list of campaign tuples.
     """
     by_hour = defaultdict(list)
     for r in hourly_spend_rows:
         by_hour[r['hour']].append(r)
-    return {h: build_campaign_dict(rows) for h, rows in by_hour.items()}
+    return {h: build_campaign_dict(rows, day) for h, rows in by_hour.items()}
 
 
 def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
@@ -620,14 +631,15 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
     last_hour = today_df.hour.max()
     camp_df = pd.DataFrame(campaign_list, columns=['cid', 'acc', 'state', 'kind', 'spend', 'deliv', 'name'])
 
-    SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH', 'APTS', 'RJ']
+    SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH',
+                  'MP', 'CG', 'APTS', 'RJ']
     ACC_ORDER = ['Acc 1', 'Acc 2', 'Acc 3', 'Acc 4', 'Flank MA 4', 'Flank RS NPD', 'FA3', 'FA4', 'FA5']
     ACCS_SHORT = {'MA1': 'Acc 1', 'MA2': 'Acc 2', 'MA3': 'Acc 3', 'MA4': 'Acc 4', 'FA1': 'Flank MA 4', 'FA2': 'Flank RS NPD', 'FA3': 'FA3', 'FA4': 'FA4', 'FA5': 'FA5'}
 
     hourly_spend = defaultdict(lambda: defaultdict(float))
     for r in hourly_spend_rows:
         cm3_acc = NAME_TO_CM3.get(r['account'], r['account'])
-        state = campaign_segment(cm3_acc, r['campaign_name'])
+        state = campaign_segment(cm3_acc, r['campaign_name'], today_str)
         kind = classify_campaign_kind(r['campaign_name'])
         hourly_spend[r['hour']][(cm3_acc, state, kind)] += r['spend']
 
@@ -812,7 +824,8 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
     # rows and the flat aggregates cannot disagree.
     fa3_per_state, fa3_unspread = fa3_state_spend(_raw_spend, today_df)
 
-    SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH', 'APTS', 'RJ']
+    SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH',
+                  'MP', 'CG', 'APTS', 'RJ']
     ACC_ORDER = ['Acc 1', 'Acc 2', 'Acc 3', 'Acc 4', 'Flank MA 4', 'Flank RS NPD', 'FA3', 'FA4', 'FA5']
     ACC_SHORTS = ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA4', 'FA5']
     ACCS_MAP = {'MA1': 'Acc 1', 'MA2': 'Acc 2', 'MA3': 'Acc 3', 'MA4': 'Acc 4',

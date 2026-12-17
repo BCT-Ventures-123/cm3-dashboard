@@ -1,4 +1,5 @@
 import os
+from datetime import date as _date
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -94,6 +95,45 @@ STATE_ABBR = {v: k for k, v in STATE_LABELS.items()}
 
 STATE_ORDER = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'MP', 'CG',
                'APTS', 'RJ']
+
+
+# ── when a state became a state ─────────────────────────────────────────
+#
+# Chhattisgarh and Madhya Pradesh are targeted in their own right from
+# 2026-12-17. Before that date their orders and spend were reported inside
+# BR and MH, and those days have to keep reading the way they were
+# reported.
+#
+# This is not a nicety. cm3_daily is rewritten whenever somebody opens a
+# date, and the dashboard recomputes YESTERDAY as well as today for its
+# deltas, so an unconditional split would quietly restate every earlier
+# December day the moment anyone looked at one. Jun-Nov is safe either way
+# because those rows are frozen; 1-16 December is live and would move.
+STATE_SPLIT_FROM = _date(*(int(x) for x in os.getenv(
+    'CM3_STATE_SPLIT_FROM', '2026-12-17').split('-')))
+
+# Where each newly split state's numbers used to be counted.
+STATE_SPLIT_PARENT = {'MP': 'MH', 'CG': 'BR'}
+
+
+def fold_pre_split(code, day):
+    """Report a post-split state under its old parent, for earlier days.
+
+    `day` may be a date, a 'YYYY-MM-DD' string, or None. None means no
+    date in hand, which is treated as current, so the split applies.
+    """
+    parent = STATE_SPLIT_PARENT.get(code)
+    if not parent or day is None:
+        return code
+    if isinstance(day, str):
+        try:
+            day = _date(*(int(x) for x in day[:10].split('-')))
+        except (ValueError, TypeError):
+            return code
+    try:
+        return code if day >= STATE_SPLIT_FROM else parent
+    except TypeError:
+        return code
 
 # Product bucket is decided by the CAMPAIGN NAME, not the ad set name and not
 # the product on the order: every order attributed to a campaign is counted

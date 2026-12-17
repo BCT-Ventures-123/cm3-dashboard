@@ -135,6 +135,47 @@ ok('MP has pincodes', bool((buckets.b == 'MP').sum()), True)
 ok('CG has pincodes', bool((buckets.b == 'CG').sum()), True)
 
 print()
+print('-- 9. the split starts on its date and does not touch earlier days')
+# The states were added on 2026-12-17. cm3_daily is rewritten whenever
+# somebody opens a date, and the dashboard recomputes YESTERDAY too for
+# its deltas, so an unconditional split would restate 1-16 December the
+# moment anyone looked. Earlier days must keep reading as reported.
+from cm3_engine import classify_campaign_state, campaign_segment
+
+ok('split date', str(C.STATE_SPLIT_FROM), '2026-12-17')
+
+for day, want_mp, want_cg in [
+    ('2026-12-16', 'MH', 'BR'),   # the day before: still folded
+    ('2026-12-17', 'MP', 'CG'),   # the day itself: split
+    ('2026-12-18', 'MP', 'CG'),   # after: split
+    ('2026-11-30', 'MH', 'BR'),   # well before
+]:
+    ok(f'{day}: MP campaign', classify_campaign_state('MP Camp', day), want_mp)
+    ok(f'{day}: CG campaign', classify_campaign_state('CG Camp', day), want_cg)
+
+# No date in hand means current, so the split applies.
+ok('no date -> split applies', classify_campaign_state('MP Camp'), 'MP')
+
+# Folding must never disturb a state that was never split.
+for day in ('2026-11-01', '2026-12-16', '2026-12-17'):
+    ok(f'{day}: Bihar unaffected',
+       classify_campaign_state('Bihar 17 ABO', day), 'BR')
+    ok(f'{day}: Maharashtra unaffected',
+       classify_campaign_state('MH mumbai', day), 'MH')
+    ok(f'{day}: NCR unaffected',
+       classify_campaign_state('Delhi sale', day), 'NCR')
+
+# campaign_segment threads the day through for non-FA3 accounts.
+ok('segment pre-split', campaign_segment('Acc 1', 'Indore camp', '2026-12-16'),
+   'MH')
+ok('segment post-split', campaign_segment('Acc 1', 'Indore camp', '2026-12-17'),
+   'MP')
+# FA3 is filed by bracket and must be untouched either way.
+ok('FA3 bracket pre-split',
+   campaign_segment(C.FA3_CM3, 'North Camp', '2026-12-16'),
+   campaign_segment(C.FA3_CM3, 'North Camp', '2026-12-17'))
+
+print()
 if FAILS:
     print(f"{len(FAILS)} FAILURE(S): {FAILS}")
     sys.exit(1)

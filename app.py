@@ -138,7 +138,9 @@ def _get_shared_data(date_str):
 
         print(f"[Shared] Fetching spend + orders for {date_str}...")
         spend = fetch_meta_spend(date_str)
-        campaigns = build_campaign_dict(spend)
+        # The day decides whether MP/CG are their own states yet; before
+        # STATE_SPLIT_FROM their spend is filed where it was reported.
+        campaigns = build_campaign_dict(spend, date_str)
         today_orders = _get_orders(date_str)
         today_df = process_orders(today_orders, campaigns, date_str)
         data = {'spend': spend, 'campaigns': campaigns, 'today_orders': today_orders, 'today_df': today_df}
