@@ -171,10 +171,23 @@ CAMPAIGN_STATE_PATTERNS = [
     (r"\btn\b|tamil", "TN"), (r"\bkl\b|kerala|malayalam", "KL"),
     (r"\bkn\b|kar|bengal?ore|belgaum|kannada", "KA"),
     (r"bihar|\bbr\b|mp_br|_br_", "BR"), (r"\bjh\b|jharkhand", "BR"),
-    (r"madhya\s*pradesh|\bmp\b|bhopal|indore|gwalior|jabalpur", "MP"),
-    (r"chhattisgarh|chattisgarh|\bcg\b|raipur|bilaspur", "CG"),
-    (r"gujarat|gujarati|\bgj\b|ahmedabad|surat|vadodara|rajkot|baroda",
-     "GJ"),
+    # The code is delimited by anything that is not a LETTER, not by \b.
+    # \bgj\b misses "GJ_Camp" and "GJ1" outright, because an underscore
+    # and a digit are both word characters -- and the naming here plainly
+    # uses them ("mp_wb", "_wb_", "mp_br" are already special-cased
+    # above). A missed code is not a blank row: the spend falls through
+    # to the NCR default and is reported as Delhi.
+    #
+    # The lookbehind is what keeps "Camp" out of MP: the "mp" in "Camp"
+    # is preceded by a letter, so it never matches. These three sit after
+    # the WB and BR patterns, so "mp_wb" and "mp_br" still resolve there
+    # on first match.
+    (r"madhya\s*pradesh|(?<![a-z])mp(?![a-z])|bhopal|indore|gwalior"
+     r"|jabalpur", "MP"),
+    (r"chhattisgarh|chattisgarh|(?<![a-z])cg(?![a-z])|raipur|bilaspur",
+     "CG"),
+    (r"gujarat|gujarati|(?<![a-z])gj(?![a-z])|ahmedabad|surat|vadodara"
+     r"|rajkot|baroda", "GJ"),
     (r"\bhin\b|hindi\b|hindi |hindi", "NCR"),
     (r"\beng\b|english\b| eng | hin ", "NCR"),
 ]

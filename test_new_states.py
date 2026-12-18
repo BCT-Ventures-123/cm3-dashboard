@@ -27,6 +27,12 @@ def ok(label, got, want):
         FAILS.append(label)
 
 
+def truthy(label, cond, note=''):
+    print(f"{'ok  ' if cond else 'FAIL'} {label:<50} {note}")
+    if not cond:
+        FAILS.append(label)
+
+
 print('-- 1. both states exist end to end')
 ok('MP label', C.STATE_LABELS.get('MP'), 'Madhya Pradesh')
 ok('GJ label', C.STATE_LABELS.get('GJ'), 'Gujarat')
@@ -88,6 +94,30 @@ for name, want in [
     ('Raipur ABO', 'CG'),
 ]:
     ok(f'{name!r}', classify_campaign_state(name), want)
+
+print()
+print('-- 4b. the code survives underscores and digits')
+# \bgj\b misses "GJ_Camp" and "GJ1": an underscore and a digit are both
+# word characters. A missed code is not a blank row -- the spend falls
+# through to the NCR default and is reported as Delhi. The naming here
+# plainly uses underscores, since "mp_wb" / "_wb_" / "mp_br" are already
+# special-cased in the pattern list.
+for name, want in [
+    ('GJ_Camp', 'GJ'), ('_GJ_', 'GJ'), ('GJ1', 'GJ'), ('GJ 17 ABO', 'GJ'),
+    ('gj-camp', 'GJ'), ('GJ_17_Intent_CPT_34-64', 'GJ'),
+    ('MP_Camp', 'MP'), ('_MP_', 'MP'), ('MP1', 'MP'),
+    ('CG_Camp', 'CG'), ('_CG_', 'CG'), ('CG1', 'CG'),
+]:
+    ok(f'{name!r}', classify_campaign_state(name, '2026-12-18'), want)
+
+print()
+print('-- 4c. "Camp" is not Madhya Pradesh')
+# Every second campaign is called something "Camp". The lookbehind is the
+# only thing keeping that out of MP, so it is worth its own section.
+for name in ('Camp 1', 'CAMP_17_Intent', 'AT Camp Hindi', 'North Camp',
+             'Camp', 'camp_2_broad'):
+    got = classify_campaign_state(name, '2026-12-18')
+    truthy(f'{name!r} is not MP', got != 'MP', f'-> {got}')
 
 print()
 print('-- 5. nothing that already resolved has moved')
