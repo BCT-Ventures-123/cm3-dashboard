@@ -115,7 +115,7 @@ label{display:block;font-size:.63rem;text-transform:uppercase;letter-spacing:.05
 <script>
 const STATES=['all','Maharashtra','Delhi NCR','Uttar Pradesh','West Bengal',
   'Karnataka','Tamil Nadu','Kerala','Bihar','Madhya Pradesh','Chhattisgarh',
-  'APTS','Rajasthan','Jharkhand'];
+  'Gujarat','APTS','Rajasthan','Jharkhand'];
 let CFG=null, impactTimer=null, resolveTimer=null;
 
 const money=n=>n==null?'\u2014':'\u20b9'+Math.round(n).toLocaleString('en-IN');

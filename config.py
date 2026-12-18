@@ -70,6 +70,12 @@ STATE_GROUPS = {
     # worse than reporting none.
     'MP': ['MADHYA PRADESH'],
     'CG': ['CHHATTISGARH'],
+    # Gujarat only. Dadra & Nagar Haveli / Daman & Diu sit next door and
+    # have never been mapped to any bucket, but adding them here would
+    # change how their orders were filed on days BEFORE the split too --
+    # they would start folding into MH, where they never were. A
+    # long-standing gap is not this change's business.
+    'GJ': ['GUJARAT'],
     'WB': ['WEST BENGAL', 'ODISHA', 'ASSAM', 'ARUNACHAL PRADESH', 'MEGHALAYA', 'TRIPURA', 'MIZORAM', 'MANIPUR', 'NAGALAND', 'SIKKIM', 'ANDAMAN AND NICOBAR ISLANDS'],
     'KA': ['KARNATAKA'],
     'TN': ['TAMIL NADU', 'PUDUCHERRY'],
@@ -78,7 +84,7 @@ STATE_GROUPS = {
     'TELANGANA': ['TELANGANA'],
 }
 
-REDIR_STATES = {'RAJASTHAN': 'MH', 'GUJARAT': 'MH', 'GOA': 'MH'}
+REDIR_STATES = {'RAJASTHAN': 'MH', 'GOA': 'MH'}
 
 NCR_UP_DISTRICTS = {'MEERUT', 'BULANDSHAHR', 'MUZAFFARNAGAR', 'HAPUR', 'SHAMLI', 'GHAZIABAD', 'GAUTAM BUDDHA NAGAR', 'BAGHPAT'}
 
@@ -88,32 +94,42 @@ STATE_LABELS = {
     'TS': 'Telangana', 'KA': 'Karnataka', 'TN': 'Tamil Nadu',
     'KL': 'Kerala', 'BR': 'Bihar', 'JH': 'Jharkhand',
     'APTS': 'APTS', 'RJ': 'Rajasthan',
-    'MP': 'Madhya Pradesh', 'CG': 'Chhattisgarh',
+    'MP': 'Madhya Pradesh', 'CG': 'Chhattisgarh', 'GJ': 'Gujarat',
 }
 
 STATE_ABBR = {v: k for k, v in STATE_LABELS.items()}
 
 STATE_ORDER = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'MP', 'CG',
-               'APTS', 'RJ']
+               'GJ', 'APTS', 'RJ']
 
 
 # ── when a state became a state ─────────────────────────────────────────
 #
-# Chhattisgarh and Madhya Pradesh are targeted in their own right from
-# 2026-12-17. Before that date their orders and spend were reported inside
-# BR and MH, and those days have to keep reading the way they were
-# reported.
+# A state can be newer than the data. Before it was targeted in its own
+# right, its orders and spend were reported inside a neighbour, and those
+# days have to keep reading the way they were reported.
 #
 # This is not a nicety. cm3_daily is rewritten whenever somebody opens a
 # date, and the dashboard recomputes YESTERDAY as well as today for its
 # deltas, so an unconditional split would quietly restate every earlier
 # December day the moment anyone looked at one. Jun-Nov is safe either way
-# because those rows are frozen; 1-16 December is live and would move.
+# because those rows are frozen; December is live and would move.
+#
+# Each state carries its OWN date, because they were not added together:
+# Madhya Pradesh and Chhattisgarh on 2026-12-17, Gujarat on 2026-12-18. A
+# single shared date would have back-dated Gujarat by a day and moved
+# Maharashtra's 17 December with it.
+STATE_SPLIT_PARENT = {'MP': 'MH', 'CG': 'BR', 'GJ': 'MH'}
+
+STATE_SPLIT_DATE = {
+    'MP': _date(2026, 12, 17),
+    'CG': _date(2026, 12, 17),
+    'GJ': _date(2026, 12, 18),
+}
+
+# Fallback for a split state with no date of its own, and the env hook.
 STATE_SPLIT_FROM = _date(*(int(x) for x in os.getenv(
     'CM3_STATE_SPLIT_FROM', '2026-12-17').split('-')))
-
-# Where each newly split state's numbers used to be counted.
-STATE_SPLIT_PARENT = {'MP': 'MH', 'CG': 'BR'}
 
 
 def fold_pre_split(code, day):
@@ -130,8 +146,9 @@ def fold_pre_split(code, day):
             day = _date(*(int(x) for x in day[:10].split('-')))
         except (ValueError, TypeError):
             return code
+    since = STATE_SPLIT_DATE.get(code, STATE_SPLIT_FROM)
     try:
-        return code if day >= STATE_SPLIT_FROM else parent
+        return code if day >= since else parent
     except TypeError:
         return code
 
@@ -156,6 +173,8 @@ CAMPAIGN_STATE_PATTERNS = [
     (r"bihar|\bbr\b|mp_br|_br_", "BR"), (r"\bjh\b|jharkhand", "BR"),
     (r"madhya\s*pradesh|\bmp\b|bhopal|indore|gwalior|jabalpur", "MP"),
     (r"chhattisgarh|chattisgarh|\bcg\b|raipur|bilaspur", "CG"),
+    (r"gujarat|gujarati|\bgj\b|ahmedabad|surat|vadodara|rajkot|baroda",
+     "GJ"),
     (r"\bhin\b|hindi\b|hindi |hindi", "NCR"),
     (r"\beng\b|english\b| eng | hin ", "NCR"),
 ]

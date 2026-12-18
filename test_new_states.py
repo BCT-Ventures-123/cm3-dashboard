@@ -1,11 +1,14 @@
-"""Madhya Pradesh and Chhattisgarh are states, not parts of other states.
+"""MP, Chhattisgarh and Gujarat are states, not parts of other states.
 
-Both used to be folded away: Chhattisgarh inside the BR bucket, Madhya
-Pradesh redirected to MH. A folded state reports plausible numbers under
-the wrong name, so this checks the un-folding is complete AND that no
-campaign that already resolved somewhere now resolves somewhere else --
-"mp_wb" and "mp_br" are real campaign-name fragments and a careless
-\\bmp\\b would have stolen them.
+All three used to be folded away: Chhattisgarh inside the BR bucket,
+Madhya Pradesh and Gujarat redirected to MH. A folded state reports
+plausible numbers under the wrong name, so this checks the un-folding is
+complete AND that no campaign that already resolved somewhere now
+resolves somewhere else -- "mp_wb" and "mp_br" are real campaign-name
+fragments that a careless \\bmp\\b would have stolen, and "rajkot" sits one
+letter away from the Rajasthan pattern.
+
+They were NOT added on the same day, so each carries its own split date.
 """
 
 import sys
@@ -26,6 +29,9 @@ def ok(label, got, want):
 
 print('-- 1. both states exist end to end')
 ok('MP label', C.STATE_LABELS.get('MP'), 'Madhya Pradesh')
+ok('GJ label', C.STATE_LABELS.get('GJ'), 'Gujarat')
+ok('GJ reverse lookup', C.STATE_ABBR.get('Gujarat'), 'GJ')
+ok('GJ in display order', 'GJ' in C.STATE_ORDER, True)
 ok('CG label', C.STATE_LABELS.get('CG'), 'Chhattisgarh')
 ok('MP reverse lookup', C.STATE_ABBR.get('Madhya Pradesh'), 'MP')
 ok('CG reverse lookup', C.STATE_ABBR.get('Chhattisgarh'), 'CG')
@@ -42,6 +48,13 @@ ok('Madhya Pradesh no longer redirects',
    'MADHYA PRADESH' in C.REDIR_STATES, False)
 ok('MP has its own bucket', C.STATE_GROUPS.get('MP'), ['MADHYA PRADESH'])
 ok('CG has its own bucket', C.STATE_GROUPS.get('CG'), ['CHHATTISGARH'])
+ok('Gujarat no longer redirects to MH',
+   'GUJARAT' in C.REDIR_STATES, False)
+ok('GJ has its own bucket', C.STATE_GROUPS.get('GJ'), ['GUJARAT'])
+# A long-standing gap stays a gap: folding these in would change how
+# their orders were filed on days before the split too.
+ok('Dadra & Nagar Haveli is still unmapped, as before',
+   any('DADRA' in st for sts in C.STATE_GROUPS.values() for st in sts), False)
 
 print()
 print('-- 3. no real state lands in two buckets')
@@ -64,6 +77,12 @@ for name, want in [
     ('Indore broad targeting', 'MP'),
     ('Bhopal AT retarget', 'MP'),
     ('CG Camp 1', 'CG'),
+    ('GJ Camp 1', 'GJ'),
+    ('Gujarat intent ABO', 'GJ'),
+    ('Ahmedabad broad', 'GJ'),
+    ('Surat retarget', 'GJ'),
+    ('Rajkot CPT 34-64', 'GJ'),
+    ('Gujarati creative', 'GJ'),
     ('Chhattisgarh intent', 'CG'),
     ('Chattisgarh misspelt', 'CG'),
     ('Raipur ABO', 'CG'),
@@ -82,6 +101,9 @@ for name, want in [
     ('Bihar 17 ABO Intent', 'BR'),
     ('JH Jharkhand camp', 'BR'),
     ('Rajasthan jaipur', 'RJ'),
+    # 'rajkot' must not be swept up by the Rajasthan pattern, and
+    # 'gujarati' must beat the language fallback to NCR.
+    ('Rajasthan rajaasthan jaipur', 'RJ'),
     ('Maharashtra mumbai marathi', 'MH'),
     ('Delhi NCR diwali sale', 'NCR'),
     ('UP lucknow bhojpuri', 'UP'),
@@ -101,6 +123,8 @@ for raw, want in [
     ('CG', 'Chhattisgarh'),
     ('CHHATTISGARH', 'Chhattisgarh'),
     ('CHATTISGARH', 'Chhattisgarh'),
+    ('GJ', 'Gujarat'),
+    ('GUJARAT', 'Gujarat'),
     ('BIHAR', 'Bihar'),
 ]:
     ok(f'norm_state({raw!r})', norm_state(raw), want)
@@ -111,6 +135,7 @@ import io
 page = io.open('cm3_config_page.py', encoding='utf-8').read()
 ok("'Madhya Pradesh' in the STATES array", "'Madhya Pradesh'" in page, True)
 ok("'Chhattisgarh' in the STATES array", "'Chhattisgarh'" in page, True)
+ok("'Gujarat' in the STATES array", "'Gujarat'" in page, True)
 
 print()
 print('-- 8. real pincodes land in the new buckets (order attribution)')
@@ -125,6 +150,7 @@ for st, g in C.REDIR_STATES.items():
     s2g[st] = g
 buckets = pg.assign(b=pg.State.map(s2g))
 for state, want in [('MADHYA PRADESH', 'MP'), ('CHHATTISGARH', 'CG'),
+                    ('GUJARAT', 'GJ'),
                     ('BIHAR', 'BR'), ('JHARKHAND', 'BR'),
                     ('MAHARASHTRA', 'MH')]:
     sub = buckets[buckets.State == state]
@@ -133,6 +159,7 @@ for state, want in [('MADHYA PRADESH', 'MP'), ('CHHATTISGARH', 'CG'),
 # Neither new bucket may be empty, or the row would never appear at all.
 ok('MP has pincodes', bool((buckets.b == 'MP').sum()), True)
 ok('CG has pincodes', bool((buckets.b == 'CG').sum()), True)
+ok('GJ has pincodes', bool((buckets.b == 'GJ').sum()), True)
 
 print()
 print('-- 9. the split starts on its date and does not touch earlier days')
@@ -142,19 +169,26 @@ print('-- 9. the split starts on its date and does not touch earlier days')
 # moment anyone looked. Earlier days must keep reading as reported.
 from cm3_engine import classify_campaign_state, campaign_segment
 
-ok('split date', str(C.STATE_SPLIT_FROM), '2026-12-17')
+ok('MP split date', str(C.STATE_SPLIT_DATE['MP']), '2026-12-17')
+ok('CG split date', str(C.STATE_SPLIT_DATE['CG']), '2026-12-17')
+ok('GJ split date', str(C.STATE_SPLIT_DATE['GJ']), '2026-12-18')
 
-for day, want_mp, want_cg in [
-    ('2026-12-16', 'MH', 'BR'),   # the day before: still folded
-    ('2026-12-17', 'MP', 'CG'),   # the day itself: split
-    ('2026-12-18', 'MP', 'CG'),   # after: split
-    ('2026-11-30', 'MH', 'BR'),   # well before
+# Each state has its OWN date. A single shared date would have back-dated
+# Gujarat to the 17th and moved Maharashtra's 17 December with it.
+for day, want_mp, want_cg, want_gj in [
+    ('2026-11-30', 'MH', 'BR', 'MH'),   # well before any of them
+    ('2026-12-16', 'MH', 'BR', 'MH'),   # the day before MP/CG
+    ('2026-12-17', 'MP', 'CG', 'MH'),   # MP/CG split; Gujarat does NOT
+    ('2026-12-18', 'MP', 'CG', 'GJ'),   # Gujarat's own day
+    ('2026-12-19', 'MP', 'CG', 'GJ'),   # after all three
 ]:
     ok(f'{day}: MP campaign', classify_campaign_state('MP Camp', day), want_mp)
     ok(f'{day}: CG campaign', classify_campaign_state('CG Camp', day), want_cg)
+    ok(f'{day}: GJ campaign', classify_campaign_state('GJ Camp', day), want_gj)
 
 # No date in hand means current, so the split applies.
 ok('no date -> split applies', classify_campaign_state('MP Camp'), 'MP')
+ok('no date -> Gujarat splits too', classify_campaign_state('GJ Camp'), 'GJ')
 
 # Folding must never disturb a state that was never split.
 for day in ('2026-11-01', '2026-12-16', '2026-12-17'):
@@ -179,4 +213,4 @@ print()
 if FAILS:
     print(f"{len(FAILS)} FAILURE(S): {FAILS}")
     sys.exit(1)
-print('Madhya Pradesh and Chhattisgarh are wired through everywhere')
+print('Madhya Pradesh, Chhattisgarh and Gujarat are wired through everywhere')

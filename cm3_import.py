@@ -98,6 +98,7 @@ STATE_ALIASES = {
     'MP': 'Madhya Pradesh', 'MADHYA PRADESH': 'Madhya Pradesh',
     'CG': 'Chhattisgarh', 'CHHATTISGARH': 'Chhattisgarh',
     'CHATTISGARH': 'Chhattisgarh',
+    'GJ': 'Gujarat', 'GUJARAT': 'Gujarat', 'AHMEDABAD': 'Gujarat',
 }
 
 # "MA 1" and "Acc 1" are the same account as "MA1".

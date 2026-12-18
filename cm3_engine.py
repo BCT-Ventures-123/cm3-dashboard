@@ -632,7 +632,7 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
     camp_df = pd.DataFrame(campaign_list, columns=['cid', 'acc', 'state', 'kind', 'spend', 'deliv', 'name'])
 
     SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH',
-                  'MP', 'CG', 'APTS', 'RJ']
+                  'MP', 'CG', 'GJ', 'APTS', 'RJ']
     ACC_ORDER = ['Acc 1', 'Acc 2', 'Acc 3', 'Acc 4', 'Flank MA 4', 'Flank RS NPD', 'FA3', 'FA4', 'FA5']
     ACCS_SHORT = {'MA1': 'Acc 1', 'MA2': 'Acc 2', 'MA3': 'Acc 3', 'MA4': 'Acc 4', 'FA1': 'Flank MA 4', 'FA2': 'Flank RS NPD', 'FA3': 'FA3', 'FA4': 'FA4', 'FA5': 'FA5'}
 
@@ -825,7 +825,7 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
     fa3_per_state, fa3_unspread = fa3_state_spend(_raw_spend, today_df)
 
     SEQ_STATES = ['MH', 'NCR', 'UP', 'WB', 'KA', 'TN', 'KL', 'BR', 'JH',
-                  'MP', 'CG', 'APTS', 'RJ']
+                  'MP', 'CG', 'GJ', 'APTS', 'RJ']
     ACC_ORDER = ['Acc 1', 'Acc 2', 'Acc 3', 'Acc 4', 'Flank MA 4', 'Flank RS NPD', 'FA3', 'FA4', 'FA5']
     ACC_SHORTS = ['MA1', 'MA2', 'MA3', 'MA4', 'FA1', 'FA2', 'FA3', 'FA4', 'FA5']
     ACCS_MAP = {'MA1': 'Acc 1', 'MA2': 'Acc 2', 'MA3': 'Acc 3', 'MA4': 'Acc 4',
