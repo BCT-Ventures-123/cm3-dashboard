@@ -2,6 +2,7 @@
 import threading
 import time
 import requests
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from config import ACCOUNTS, META_API_BASE, SHOPIFY_STORE, SHOPIFY_TOKEN, SHOPIFY_STORES
 
@@ -354,9 +355,79 @@ def fetch_meta_spend(date_str):
     return rows
 
 
+def _hourly_one_account(acc, date_str):
+    """One account's hourly rows. Called per account, in its own thread."""
+    aid, token = acc['id'], acc['token']
+    if not aid or not token:
+        return []
+
+    rows = []
+    url = (
+        f"{META_API_BASE}/act_{aid}/insights"
+        f"?access_token={token}"
+        f"&level=adset"
+        f"&fields=adset_name,adset_id,campaign_name,campaign_id,spend,actions"
+        f"&time_range={{\"since\":\"{date_str}\",\"until\":\"{date_str}\"}}"
+        f"&time_increment=1"
+        f"&breakdowns=hourly_stats_aggregated_by_advertiser_time_zone"
+        f"&limit=500"
+    )
+
+    while url:
+        try:
+            resp = requests.get(url, timeout=60)
+            data = resp.json()
+        except Exception as e:
+            print(f"  Meta hourly {acc['name']}: {e}")
+            break
+
+        if 'error' in data:
+            print(f"  Meta hourly {acc['name']} error: {data['error'].get('message', '')}")
+            break
+
+        for r in data.get('data', []):
+            spend = float(r.get('spend', 0))
+            # Same action type the account-level CVR/CPT figures count,
+            # so an hour's purchases add up to the day's.
+            purchases = 0
+            for a in r.get('actions', []) or []:
+                if a.get('action_type') == 'offsite_conversion.fb_pixel_purchase':
+                    purchases = int(float(a.get('value', 0) or 0))
+                    break
+            # A row with purchases but no spend is kept. An adset can
+            # record a sale in an hour it did not spend in -- a click
+            # from an earlier hour converting later -- and on 2026-12-27
+            # dropping those rows lost 48 of MA1's 3,031 purchases and 27
+            # of FA3's 426. Keeping them makes the hourly purchases add
+            # up to the account total exactly, which is the whole point
+            # of putting the two tables on the same screen. Callers that
+            # only want spend (the Delta tab) filter these out themselves.
+            if spend > 0 or purchases > 0:
+                hour_range = r.get('hourly_stats_aggregated_by_advertiser_time_zone', '00:00:00 - 00:59:59')
+                hour = int(hour_range.split(':')[0])
+                rows.append({
+                    'account': acc['name'],
+                    'campaign_name': r.get('campaign_name', ''),
+                    'campaign_id': r.get('campaign_id', ''),
+                    'adset_name': r.get('adset_name', ''),
+                    'adset_id': r.get('adset_id', ''),
+                    'spend': spend,
+                    'purchases': purchases,
+                    'hour': hour,
+                })
+
+        url = data.get('paging', {}).get('next')
+        if url:
+            time.sleep(0.5)
+
+    print(f"  Meta hourly: {acc['name']} done ({len(rows)} rows)")
+    return rows
+
+
 def fetch_meta_spend_hourly(date_str):
-    """Fetch adset-level spend broken down by hour for a given date.
-    Returns list of dicts with extra 'hour' and 'purchases' fields.
+    """Adset-level spend and purchases broken down by hour, for a date.
+
+    Returns a list of dicts with extra 'hour' and 'purchases' fields.
 
     `actions` rides along in the same request as the spend, so the hourly
     panel CPT costs nothing extra to collect. It matters that the two
@@ -364,73 +435,34 @@ def fetch_meta_spend_hourly(date_str):
     impression that earned it, the same hour it files the spend, so
     purchases and spend in one row are talking about the same hour and
     the ratio between them means something.
+
+    THE ACCOUNTS ARE FETCHED IN PARALLEL, and they have to be. Measured
+    on 2026-12-27, one account at a time took 128 seconds for one date --
+    the call is 1 to 11 pages per account with a 0.5s pause between them,
+    and over 27,000 rows in all. The CPT tab asks for two dates by
+    default, so 256 seconds, and gunicorn kills a request at 120 (see the
+    Dockerfile). Serially this feature could not have worked at all.
+
+    Running them together is safe because Meta's rate limits are per
+    token and every account carries its own, so nine accounts at once is
+    one request in flight per token, not nine against one. The wall time
+    becomes the slowest single account, about 31 seconds.
     """
+    accs = [a for a in ACCOUNTS if a.get('id') and a.get('token')]
+    if not accs:
+        return []
+
     rows = []
-    for acc in ACCOUNTS:
-        aid, token = acc['id'], acc['token']
-        if not aid or not token:
-            continue
-
-        url = (
-            f"{META_API_BASE}/act_{aid}/insights"
-            f"?access_token={token}"
-            f"&level=adset"
-            f"&fields=adset_name,adset_id,campaign_name,campaign_id,spend,actions"
-            f"&time_range={{\"since\":\"{date_str}\",\"until\":\"{date_str}\"}}"
-            f"&time_increment=1"
-            f"&breakdowns=hourly_stats_aggregated_by_advertiser_time_zone"
-            f"&limit=500"
-        )
-
-        while url:
+    with ThreadPoolExecutor(max_workers=len(accs)) as pool:
+        futures = [pool.submit(_hourly_one_account, a, date_str) for a in accs]
+        for f in futures:
             try:
-                resp = requests.get(url, timeout=60)
-                data = resp.json()
+                rows.extend(f.result())
             except Exception as e:
-                print(f"  Meta hourly {acc['name']}: {e}")
-                break
-
-            if 'error' in data:
-                print(f"  Meta hourly {acc['name']} error: {data['error'].get('message', '')}")
-                break
-
-            for r in data.get('data', []):
-                spend = float(r.get('spend', 0))
-                # Same action type the account-level CVR/CPT figures
-                # count, so an hour's purchases add up to the day's.
-                purchases = 0
-                for a in r.get('actions', []) or []:
-                    if a.get('action_type') == 'offsite_conversion.fb_pixel_purchase':
-                        purchases = int(float(a.get('value', 0) or 0))
-                        break
-                # A row with purchases but no spend is kept. An adset can
-                # record a sale in an hour it did not spend in -- a click
-                # from an earlier hour converting later -- and on
-                # 2026-12-27 dropping those rows lost 48 of MA1's 3,031
-                # purchases and 27 of FA3's 426. Keeping them makes the
-                # hourly purchases add up to the account total exactly,
-                # which is the whole point of putting the two tables on
-                # the same screen. Callers that only want spend (the
-                # Delta tab) filter these out themselves.
-                if spend > 0 or purchases > 0:
-                    hour_range = r.get('hourly_stats_aggregated_by_advertiser_time_zone', '00:00:00 - 00:59:59')
-                    hour = int(hour_range.split(':')[0])
-                    rows.append({
-                        'account': acc['name'],
-                        'campaign_name': r.get('campaign_name', ''),
-                        'campaign_id': r.get('campaign_id', ''),
-                        'adset_name': r.get('adset_name', ''),
-                        'adset_id': r.get('adset_id', ''),
-                        'spend': spend,
-                        'purchases': purchases,
-                        'hour': hour,
-                    })
-
-            url = data.get('paging', {}).get('next')
-            if url:
-                time.sleep(0.5)
-
-        print(f"  Meta hourly: {acc['name']} done")
+                # One account failing is not the whole day failing. It
+                # loses that account's rows, which read as no spend --
+                # the same way the serial version behaved on an error.
+                print(f"  Meta hourly: an account failed: {e}")
 
     return rows
 

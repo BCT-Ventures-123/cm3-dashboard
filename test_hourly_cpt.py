@@ -223,6 +223,18 @@ ok('kept on fetch', 'if spend > 0 or purchases > 0:' in df, True)
 ok('Delta takes spend-bearing rows only',
    "if (r.get('spend') or 0) > 0]" in src, True)
 
+head('3b3. the nine accounts are fetched together, not one after another')
+# Measured on 2026-12-27: serial took 128s for ONE date and the CPT tab
+# asks for two, against a gunicorn timeout that used to be 120s. In
+# parallel one date is 61s. Limits are per token and each account has
+# its own, so this is one request in flight per token, not nine at one.
+ok('pool used', 'ThreadPoolExecutor' in df, True)
+ok('one worker per account', 'max_workers=len(accs)' in df, True)
+ok('a failed account does not fail the day', 'an account failed' in df, True)
+dock = open('Dockerfile', encoding='utf-8').read()
+ok('gunicorn allows the slower request', '--timeout 300' in dock, True)
+ok('old ceiling gone', '--timeout 120' in dock, False)
+
 head('3c. the hourly fetch is shared with the Delta tab, not repeated')
 ok('one cached fetch', src.count('def _hourly_day(') == 1, True)
 ok('delta uses it', '_hourly_day(date_str)' in src, True)

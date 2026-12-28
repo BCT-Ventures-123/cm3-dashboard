@@ -29,7 +29,14 @@ COPY . .
 ENV PORT=8080
 EXPOSE 8080
 
-# --timeout 120 matches railway.toml. Two workers, as today, but note
+# --timeout 300 so a slow upstream cannot kill a legitimate request. The
+# hourly CPT section fetches nine Meta accounts per date, and even
+# fetched in parallel three dates runs past the old 120s ceiling. 300 is
+# Cloud Run's own default request timeout, so the platform is now the
+# thing that gives up first rather than gunicorn killing a worker that
+# was still doing useful work.
+#
+# Two workers, as today, but note
 # each carries its own in-memory cache -- which is one more reason the
 # CM3 figures belong in Postgres rather than in process memory.
 #
@@ -40,7 +47,7 @@ CMD exec gunicorn app:app \
       --bind 0.0.0.0:$PORT \
       --workers 2 \
       --threads 4 \
-      --timeout 120 \
+      --timeout 300 \
       --preload \
       --access-logfile - \
       --error-logfile -
