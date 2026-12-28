@@ -118,6 +118,91 @@ def test_spend_is_conserved():
           tol=1e-6)
 
 
+def test_state_named_fa3_appears_in_the_matrix():
+    """The regression that shipped: FA3 vanished from AT and MT entirely.
+
+    build_matrix() drew FA3 through a bracket-only branch and then
+    `continue`d past the ordinary state path. That was right while every
+    FA3 campaign was North or South. The moment they all became ordinary
+    state-named campaigns the bracket rows came back empty, the continue
+    skipped the state path, and the whole account disappeared from the AT
+    and MT tables -- with its spend missing from the totals too, so the
+    tables looked complete and were quietly short.
+
+    Every test passed while that was live, because none of them asked the
+    obvious question: is FA3 actually in there?
+    """
+    print("\nFA3 is in the matrix once its campaigns name states")
+    today = pd.DataFrame([
+        order('FA3', 'KA', 10, 10000),      # no bracket: a state-named buy
+        order('FA3', 'TN', 5, 5000),
+        order('Acc 1', 'NCR', 20, 20000),
+    ])
+    spend = [
+        {'account': 'FA3', 'campaign_id': 'k1',
+         'campaign_name': 'Karnataka Camp 1 ABO CPT 711', 'spend': 4000.0},
+        {'account': 'FA3', 'campaign_id': 't1',
+         'campaign_name': 'Tamil Nadu 5 Camp 2 ABO CPT 111', 'spend': 2000.0},
+        {'account': 'Jaadu Diet', 'campaign_id': 'c3',
+         'campaign_name': 'AT Hindi Delhi', 'spend': 7000.0},
+    ]
+    t = build_tables(today, today.copy(), spend,
+                     build_campaign_dict(spend), '2026-12-28', '2026-12-27')
+    m = t['table1']
+    fa3 = [r for r in m['rows'] if r['account'] == 'FA3']
+    check("FA3 has rows at all", len(fa3) > 0, True)
+    check("its states are real states",
+          sorted({r['segment'] for r in fa3}), ['Karnataka', 'Tamil Nadu'])
+    check("no Unbracketed row is left",
+          any('racket' in r['segment'] for r in fa3), False)
+    check("Karnataka spend", round(sum(r['raw_spend'] for r in fa3
+                                       if r['segment'] == 'Karnataka')), 4000)
+    check("FA3 spend reaches the total", round(m['totals']['s']), 13000)
+    check("FA3 units reach the total", m['totals']['u'], 35)
+
+    # Counted once, not once per path.
+    check("Karnataka appears on exactly one row",
+          sum(1 for r in fa3 if r['segment'] == 'Karnataka'), 1)
+
+    ss = t['table3']
+    check("state summary agrees on spend",
+          ss['totals']['raw_spend'], round(m['totals']['s']),
+          tol=len(ss['rows']))
+
+
+def test_bracket_and_state_named_together_count_once():
+    """A date with both kinds of FA3 campaign must not double count.
+
+    camp_spend already has a bracket's spend redistributed into states by
+    split_fa3_spend(), so if the state path simply ran over all of FA3's
+    spend, the nested North / South rows would report it a second time.
+    The two paths read different maps for exactly this reason.
+    """
+    print("\nbracket spend and state-named spend are each counted once")
+    today = pd.DataFrame([
+        order('FA3', 'MH', 60, 60000, 'FA3_N'),   # came via a bracket
+        order('FA3', 'KA', 10, 10000),            # named its own state
+    ])
+    spend = [
+        {'account': 'FA3', 'campaign_id': 'n1',
+         'campaign_name': 'North Camp AT', 'spend': 10000.0},
+        {'account': 'FA3', 'campaign_id': 'k1',
+         'campaign_name': 'Karnataka Camp 1 ABO CPT 711', 'spend': 4000.0},
+    ]
+    t = build_tables(today, today.copy(), spend,
+                     build_campaign_dict(spend), '2026-12-28', '2026-12-27')
+    m = t['table1']
+    check("total spend is the sum of both, not more",
+          round(m['totals']['s']), 14000)
+    check("total units counted once", m['totals']['u'], 70)
+    fa3 = [r for r in m['rows'] if r['account'] == 'FA3']
+    check("the bracket is still nested",
+          any(r.get('bracket') for r in fa3), True)
+    check("the state-named row is there too",
+          any(r['segment'] == 'Karnataka' and not r.get('bracket')
+              for r in fa3), True)
+
+
 def test_matrix_and_state_summary_agree():
     """The regression that shipped: two tables, two different totals."""
     print("\nmatrix total == state summary total")
@@ -212,6 +297,8 @@ def test_hourly_path():
 
 def main():
     for fn in (test_bracket_classification, test_spend_is_conserved,
+               test_state_named_fa3_appears_in_the_matrix,
+               test_bracket_and_state_named_together_count_once,
                test_matrix_and_state_summary_agree, test_no_double_counting,
                test_hourly_path):
         fn()

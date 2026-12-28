@@ -788,6 +788,31 @@ def build_hourly_cpt(hourly_spend_rows, today_df, date_str):
     return {'accounts': accounts, 'totals': _cpt_node(t_sp, t_pu, t_un)}
 
 
+def fa3_direct_spend(raw_spend):
+    """FA3's spend that its own campaign names placed in a state.
+
+    Split from the bracket spend so the matrix can draw both without
+    counting either twice. A bracket's spend reaches a state only through
+    fa3_state_spend(), which the nested North / South rows already draw;
+    this is the rest -- campaigns that named their state outright, which
+    is now every FA3 campaign.
+    """
+    return {k: v for k, v in raw_spend.items()
+            if k[0] == FA3_CM3 and k[1] not in FA3_BRACKETS}
+
+
+def fa3_direct_orders(od):
+    """FA3's orders that came from a state-named campaign.
+
+    process_orders() stamps fa3_bracket on an order only when its campaign
+    carried a bracket, so a null there means the campaign named the state
+    and the order belongs in an ordinary state row.
+    """
+    if len(od) == 0 or 'fa3_bracket' not in od.columns:
+        return od
+    return od[od.fa3_bracket.isna()]
+
+
 def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
     """Build delta tables for each hourly slot.
     Returns list of slot dicts, each containing 5 tables.
@@ -814,9 +839,11 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
     # hour's own orders and falling back to the day's mix for an hour that
     # has spent but not yet sold.
     fa3_hour_view = {}
+    hourly_raw = {}
     for h in list(hourly_spend):
         h_orders = today_df[today_df.hour == h] if len(today_df) > 0 else today_df
         _raw = dict(hourly_spend[h])
+        hourly_raw[h] = _raw
         hourly_spend[h] = split_fa3_spend(_raw, h_orders, fallback_df=today_df)
         # Same allocation kept per bracket, for the nested slot rows.
         fa3_hour_view[h] = fa3_state_spend(_raw, h_orders, fallback_df=today_df)
@@ -838,28 +865,37 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
             od = h_orders[h_orders.kind == kind] if len(h_orders) > 0 else pd.DataFrame()
             rows = []
             tot = {'o': 0, 'u': 0, 'g': 0.0, 's': 0.0}
+            h_direct = fa3_direct_spend(hourly_raw.get(h, {}))
+
             for acc in ACC_ORDER:
+                acc_od = od[od.acc == acc] if len(od) > 0 else od
+                spend_src = h_spend
+
                 if acc == FA3_CM3:
+                    # Bracket spend stays nested under North / South, and
+                    # then FA3 carries on through the state path for what
+                    # its campaigns named themselves. See build_matrix():
+                    # the `continue` that used to be here dropped the
+                    # whole account once its campaigns stopped being North
+                    # and South.
                     _ps, _un = fa3_hour_view.get(h, ({}, {}))
                     f_rows, f_tot = fa3_matrix_rows(
-                        od[od.acc == acc] if len(od) > 0 else od,
-                        _ps, _un, kind, CM3_TO_SHORT.get(acc, acc))
+                        acc_od, _ps, _un, kind, CM3_TO_SHORT.get(acc, acc))
                     rows.extend(f_rows)
                     for _k in ('o', 'u', 'g', 's'):
                         tot[_k] += f_tot[_k]
-                    continue
+
+                    spend_src = h_direct
+                    acc_od = fa3_direct_orders(acc_od)
 
                 states = list(SEQ_STATES)
-                if len(od) > 0:
-                    have = set(od[od.acc == acc].state.dropna())
-                else:
-                    have = set()
-                have |= {s for (a_, s, k), v in h_spend.items() if a_ == acc and k == kind and v > 0}
+                have = set(acc_od.state.dropna()) if len(acc_od) > 0 else set()
+                have |= {s for (a_, s, k), v in spend_src.items() if a_ == acc and k == kind and v > 0}
                 states += [s for s in sorted(have) if s not in states]
 
                 for st in states:
-                    o = od[(od.acc == acc) & (od.state == st)] if len(od) > 0 else pd.DataFrame()
-                    spend = float(h_spend.get((acc, st, kind), 0.0))
+                    o = acc_od[acc_od.state == st] if len(acc_od) > 0 else pd.DataFrame()
+                    spend = float(spend_src.get((acc, st, kind), 0.0))
                     if len(o) == 0 and spend <= 0:
                         continue
                     n_orders = len(o)
@@ -1006,29 +1042,47 @@ def build_tables(today_df, yest_df, spend_rows, campaign_list, today_str, yest_s
         tot = {'o': 0, 'u': 0, 'g': 0.0, 's': 0.0}
         od = today_df[today_df.kind == kind] if len(today_df) > 0 else pd.DataFrame()
 
+        fa3_direct = fa3_direct_spend(_raw_spend)
+
         for acc in ACC_ORDER:
+            acc_od = od[od.acc == acc] if len(od) > 0 else od
+            spend_src = camp_spend
+
             if acc == FA3_CM3:
-                # FA3 is nested by bracket, not listed by state.
+                # Any spend still on a bracket is nested under North /
+                # South, as it always was -- that is what a past date
+                # looks like.
                 f_rows, f_tot = fa3_matrix_rows(
-                    od[od.acc == acc] if len(od) > 0 else od,
-                    fa3_per_state, fa3_unspread, kind,
+                    acc_od, fa3_per_state, fa3_unspread, kind,
                     CM3_TO_SHORT.get(acc, acc))
                 rows.extend(f_rows)
                 for k_, k2 in (('o', 'o'), ('u', 'u'), ('g', 'g'), ('s', 's')):
                     tot[k_] += f_tot[k2]
-                continue
+
+                # And then FA3 CARRIES ON through the ordinary state path
+                # for everything its campaigns named themselves. It used
+                # to `continue` here, which was right while every FA3
+                # campaign was North or South and wrong the moment they
+                # stopped being: the bracket rows came back empty, the
+                # continue skipped the state path, and the whole account
+                # vanished from the AT and MT tables -- its spend missing
+                # from the totals with it.
+                #
+                # The two draw from different maps so neither counts the
+                # other's money: the nested rows take bracket spend
+                # through fa3_state_spend(), this takes only what a
+                # campaign name placed in a state directly.
+                spend_src = fa3_direct
+                acc_od = fa3_direct_orders(acc_od)
 
             states = list(SEQ_STATES)
-            if len(od) > 0:
-                have = set(od[od.acc == acc].state.dropna())
-            else:
-                have = set()
-            have |= {s for (a, s, k), v in camp_spend.items() if a == acc and k == kind and v > 0}
+            have = set(acc_od.state.dropna()) if len(acc_od) > 0 else set()
+            have |= {s for (a, s, k), v in spend_src.items() if a == acc and k == kind and v > 0}
             states += [s for s in sorted(have) if s not in states]
 
             for st in states:
-                o = od[(od.acc == acc) & (od.state == st)] if len(od) > 0 else pd.DataFrame()
-                spend = float(camp_spend.get((acc, st, kind), 0.0))
+                o = acc_od[acc_od.state == st] if len(acc_od) > 0 else pd.DataFrame()
+                spend = float(spend_src.get((acc, st, kind), 0.0))
                 if len(o) == 0 and spend <= 0:
                     continue
                 n_orders = len(o)
