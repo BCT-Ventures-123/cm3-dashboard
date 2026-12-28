@@ -145,12 +145,25 @@ _orders = {}
 _orders_lock = threading.Lock()
 
 
-def _get_orders(date_str):
-    """Shopify orders for a date, cached for CACHE_TTL then refetched."""
-    with _orders_lock:
-        hit = _orders.get(date_str)
-        if hit and (time.time() - hit.get('ts', 0)) < CACHE_TTL:
-            return hit['data']
+def _get_orders(date_str, force=False):
+    """Shopify orders for a date, cached for CACHE_TTL then refetched.
+
+    `force` skips the cached copy, exactly as it does on
+    _get_shared_data(), and for the same reason: AT and MT are read
+    while orders are landing. Without it those two tabs were only half
+    live -- Meta spend refetched on every load while the orders beside
+    it could be ten minutes old, so an order placed two minutes ago was
+    simply missing from the units and the CPT it feeds.
+
+    Yesterday still asks for this unforced. It is a closed day and a
+    whole Shopify pull; refetching it on every AT open would be seconds
+    spent on figures that cannot have moved.
+    """
+    if not force:
+        with _orders_lock:
+            hit = _orders.get(date_str)
+            if hit and (time.time() - hit.get('ts', 0)) < CACHE_TTL:
+                return hit['data']
 
     gen = _generation(_orders, _orders_lock, date_str)
     with _flight(f'orders_{date_str}'):
@@ -207,7 +220,9 @@ def _get_shared_data(date_str, force=False):
         # sets inside state-named campaigns rather than as its own
         # campaigns.
         adset_kinds = build_adset_kinds(spend)
-        today_orders = _get_orders(date_str)
+        # Pass `force` down. Forcing the spend and then taking the
+        # orders from cache is the worst of both: slow AND stale.
+        today_orders = _get_orders(date_str, force=force)
         today_df = process_orders(today_orders, campaigns, date_str, adset_kinds)
         data = {'spend': spend, 'campaigns': campaigns,
                 'adset_kinds': adset_kinds,
@@ -664,7 +679,11 @@ def _warm_once(date_str, with_hourly=True):
     when nobody has AT or MT open.
     """
     try:
-        _get_shared_data(date_str)      # Meta spend + Shopify orders
+        # force=True, because the TTL and the warm interval are not the
+        # same number: without it a warm pass inside CACHE_TTL returns
+        # the cached copy and fetches nothing, so the figures only ever
+        # refreshed every CACHE_TTL seconds however often this ran.
+        _get_shared_data(date_str, force=True)   # Meta spend + Shopify orders
         _account_day(date_str)          # account-level CVR / CPT figures
         if with_hourly:
             _hourly_day(date_str)       # the hourly rows both tabs read

@@ -266,7 +266,10 @@ ok('a warm failure does not kill the loop', '[Warm] loop error' in src, True)
 # shared data feeds AT/MT/state/account, _account_day the CVR and CPT
 # account tables, _hourly_day Delta and the hourly CPT. Leaving the
 # middle one out left the CPT tab at 14s with the other two warm.
-for fn in ('_get_shared_data(date_str)', '_account_day(date_str)',
+# The warm pass forces the shared fetch. Unforced, a pass that landed
+# inside CACHE_TTL returned the cached copy and fetched nothing, so the
+# figures refreshed every CACHE_TTL seconds however often the loop ran.
+for fn in ('_get_shared_data(date_str, force=True)', '_account_day(date_str)',
            '_hourly_day(date_str)'):
     ok(f'warmer covers {fn}',
        fn in src.split('def _warm_once')[1].split('def _warm_loop')[0], True)
@@ -286,8 +289,14 @@ ok('shared fetch can be forced', 'def _get_shared_data(date_str, force=False)' i
 ok('the cached copy is only skipped when forced',
    'if not force:' in src, True)
 ok('AT/MT force it', '_get_shared_data(date_str, force=True)' in src, True)
-ok('exactly one caller forces it',
-   src.count('_get_shared_data(date_str, force=True)'), 1)
+ok('two callers force it: AT/MT and the warmer',
+   src.count('_get_shared_data(date_str, force=True)'), 2)
+# Forcing the spend and then reading the orders from a ten-minute cache
+# is the worst of both -- slow AND stale -- and is exactly why new
+# Shopify orders were missing from AT and MT.
+ok('force reaches the orders', '_get_orders(date_str, force=force)' in src, True)
+ok('the orders cache can be forced',
+   'def _get_orders(date_str, force=False)' in src, True)
 ok('yesterday is not refetched per load',
    '_get_orders(yest_str)' in src, True)
 # get_cm3() must not short-circuit on its own cache either, or

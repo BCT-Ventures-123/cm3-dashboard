@@ -133,6 +133,36 @@ try:
 finally:
     app.CACHE_TTL = _saved_ttl
 
+# AT and MT are deliberately live. They were only half live: the Meta
+# spend was refetched on every load while the Shopify orders beside it
+# came from a cache up to CACHE_TTL old, so an order placed two minutes
+# ago was missing from the units and from the CPT built on them.
+print("\nforce skips the orders cache, so AT and MT see new orders")
+hits.clear()
+app._orders.clear()
+app._get_orders('2026-12-09')
+app._get_orders('2026-12-09')                 # warm: served from memory
+app._get_orders('2026-12-09', force=True)     # live: must fetch again
+ok("force refetches inside the TTL", len(hits), 2)
+
+print("\nand the AT / MT path is what passes force down to the orders")
+_saved = (app._get_orders, app.fetch_meta_spend, app.process_orders)
+forced = []
+try:
+    app._get_orders = lambda d, force=False: forced.append(force) or []
+    app.fetch_meta_spend = lambda d: []
+    app.process_orders = lambda *a, **k: None
+    app._shared.clear()
+    app._get_shared_data('2026-12-09', force=True)
+    ok("AT / MT force the orders too", forced, [True])
+    forced.clear()
+    app._shared.clear()
+    app._get_shared_data('2026-12-09')
+    ok("the other tabs still take them cached", forced, [False])
+finally:
+    app._get_orders, app.fetch_meta_spend, app.process_orders = _saved
+    app._shared.clear()
+
 print("\nthe warmer is not started by importing the app")
 # gunicorn --preload forks AFTER import, so a thread started at import
 # time would live in the master and no worker would ever have it.
