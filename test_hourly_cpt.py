@@ -1,0 +1,218 @@
+"""Hourly CPT (account -> hour -> state) and FA3's move to state-named campaigns.
+
+Two changes land together here, and they meet in the same table.
+
+FA3 used to run "North Camp" / "South Camp" -- a half of the country, not a
+state -- so its spend was filed under a bracket and spread across states
+later from the pincodes on its orders. Every FA3 campaign now names a
+state like every other account's, which is why the whole account was
+reporting as "Unbracketed": the bracket classifier found no north/south
+marker and the state sitting in the name was being ignored.
+
+The order of the two tests matters: an explicit north/south marker still
+wins, so a past day that said BOTH ("MT NCR UP North Camp") still reports
+as North and no history moves.
+"""
+import sys
+import pandas as pd
+
+import config
+from cm3_engine import (build_hourly_cpt, hour_slot_label, campaign_segment,
+                        match_campaign_state, classify_campaign_state)
+
+FAILED = []
+
+
+def ok(label, got, want):
+    good = got == want
+    if not good:
+        FAILED.append(label)
+    print(f"{'ok  ' if good else 'FAIL'} {label:<54} {got!r} vs {want!r}")
+
+
+def head(t):
+    print('\n' + t)
+
+
+# ── 1. FA3 reads its state from the campaign name ──────────────────────
+head('1. FA3 is filed by state now, bracket only when the name says so')
+
+for name, want in [
+    ('Karnataka Camp 1 IG1Old+3D+5 ROAS 711 Arjuna Tea', 'KA'),
+    ('Delhi NCR 10+3D Camp 3 ABO CPT 111', 'NCR'),
+    ('Tamil Nadu 5 Camp 2 ABO CPT 111', 'TN'),
+    ('Bihar + Jharkhand 1Old+3D+SP2 Camp 2 ABO CPT 111', 'BR'),
+    ('Chhattisgarh 11+16+18 Camp 3 ABO CPT 111', 'CG'),
+]:
+    ok(name[:52], campaign_segment(config.FA3_CM3, name), want)
+
+head('1b. an explicit bracket still wins, so no past day is restated')
+ok('MT NCR UP North Camp', campaign_segment(config.FA3_CM3, 'MT NCR UP North Camp'), 'FA3_N')
+ok('South Camp 2', campaign_segment(config.FA3_CM3, 'South Camp 2'), 'FA3_S')
+
+head('1c. a name with neither stays visible as its own line, never NCR')
+ok('Random Camp 9', campaign_segment(config.FA3_CM3, 'Random Camp 9'), 'FA3_U')
+ok('strict match returns None', match_campaign_state('Random Camp 9'), None)
+ok('loose match still defaults', classify_campaign_state('Random Camp 9'), 'NCR')
+
+head('1d. "GUJRAT" without the second a was being reported as Delhi')
+ok('GUJRAT 1+5 Camp 1 ABO ROAS 711',
+   classify_campaign_state('GUJRAT 1+5 Camp 1 ABO ROAS 711'), 'GJ')
+ok('Gujarat 16+18 Camp 1 ABO CPT 711',
+   classify_campaign_state('Gujarat 16+18 Camp 1 ABO CPT 711'), 'GJ')
+
+head('1e. every other account is untouched')
+ok('MA1 Maharashtra', campaign_segment('Acc 1', 'Maharashtra Camp 1'), 'MH')
+ok('MA1 unnamed still defaults to NCR', campaign_segment('Acc 1', 'Camp 9'), 'NCR')
+
+
+# ── 2. the hourly tree ─────────────────────────────────────────────────
+head('2. hour labels read the way the Delta tab writes them')
+ok('hour 10', hour_slot_label(10), '10\u201311 AM')
+ok('hour 11', hour_slot_label(11), '11 AM\u201312 PM')
+ok('hour 23', hour_slot_label(23), '11 PM\u201312 AM')
+ok('hour 0', hour_slot_label(0), '12\u20131 AM')
+
+DAY = '2026-12-28'
+
+SPEND = [
+    # MA1, hour 10: two states
+    dict(account='Jaadu Diet', campaign_name='Maharashtra Camp 1',
+         spend=1000.0, purchases=10, hour=10),
+    dict(account='Jaadu Diet', campaign_name='Delhi NCR Camp 2',
+         spend=3000.0, purchases=10, hour=10),
+    # MA1, hour 11: one state
+    dict(account='Jaadu Diet', campaign_name='Maharashtra Camp 1',
+         spend=500.0, purchases=5, hour=11),
+    # FA3, hour 10 -- a state-named campaign, filed like any other account
+    dict(account='FA3', campaign_name='Karnataka Camp 1 ABO CPT 711',
+         spend=2000.0, purchases=4, hour=10),
+]
+
+ORDERS = pd.DataFrame([
+    dict(acc='Acc 1', state='MH',  hour=10, units=4),
+    dict(acc='Acc 1', state='NCR', hour=10, units=6),
+    dict(acc='Acc 1', state='MH',  hour=11, units=2),
+    dict(acc='FA3',   state='KA',  hour=10, units=5),
+])
+
+tree = build_hourly_cpt(SPEND, ORDERS, DAY)
+accs = {a['account']: a for a in tree['accounts']}
+
+head('2a. accounts come back in the dashboard order')
+ok('accounts', [a['account'] for a in tree['accounts']], ['MA1', 'FA3'])
+
+head('2b. an account rolls up its own hours')
+ma1 = accs['MA1']
+ok('MA1 spend', ma1['spend'], 4500)
+ok('MA1 purchases', ma1['purch'], 25)
+ok('MA1 units', ma1['units'], 12)
+
+head('2c. CPT is derived from the totals, never averaged across rows')
+# 4500 * 1.18 / 25 = 212.4 -> 212. The mean of the three state CPTs
+# (118, 354, 118) is 197, which is what summing-then-averaging would give.
+ok('MA1 panel CPT', ma1['panel'], 212)
+ok('MA1 real CPT', ma1['real'], round(4500 * 1.18 / 12))
+ok('not the mean of its children', ma1['panel'] != 197, True)
+
+head('2d. hours sum to the account, states sum to the hour')
+ok('MA1 hours', [h['hour'] for h in ma1['hours']], [10, 11])
+ok('hour spend sums to account',
+   sum(h['spend'] for h in ma1['hours']), ma1['spend'])
+ok('hour units sum to account',
+   sum(h['units'] for h in ma1['hours']), ma1['units'])
+h10 = ma1['hours'][0]
+ok('state spend sums to hour',
+   sum(s['spend'] for s in h10['states']), h10['spend'])
+ok('state purch sums to hour',
+   sum(s['purch'] for s in h10['states']), h10['purch'])
+
+head('2e. states are labelled, and biggest spender first')
+ok('10-11 AM states', [s['state'] for s in h10['states']],
+   ['Delhi NCR', 'Maharashtra'])
+ok('its codes', [s['code'] for s in h10['states']], ['NCR', 'MH'])
+
+head('2f. units are joined on account AND state AND hour, not just hour')
+mh10 = [s for s in h10['states'] if s['code'] == 'MH'][0]
+ncr10 = [s for s in h10['states'] if s['code'] == 'NCR'][0]
+ok('MH 10-11 units', mh10['units'], 4)
+ok('NCR 10-11 units', ncr10['units'], 6)
+ok('MH 10-11 real CPT', mh10['real'], round(1000 * 1.18 / 4))
+ok('NCR 10-11 panel CPT', ncr10['panel'], round(3000 * 1.18 / 10))
+
+head("2g. FA3's state-named spend lands in a real state, not a bracket")
+fa3 = accs['FA3']
+ok('FA3 hour 10 states', [s['state'] for s in fa3['hours'][0]['states']],
+   ['Karnataka'])
+ok('FA3 real CPT', fa3['real'], round(2000 * 1.18 / 5))
+ok('no bracket row', [s['code'] for s in fa3['hours'][0]['states']], ['KA'])
+
+head('2h. the day total is every account together')
+ok('total spend', tree['totals']['spend'], 6500)
+ok('total units', tree['totals']['units'], 17)
+ok('total real CPT', tree['totals']['real'], round(6500 * 1.18 / 17))
+
+head('2i. a zero denominator reads as 0, it does not raise')
+quiet = build_hourly_cpt(
+    [dict(account='Jaadu Diet', campaign_name='Maharashtra Camp 1',
+          spend=800.0, purchases=0, hour=3)],
+    pd.DataFrame(columns=['acc', 'state', 'hour', 'units']), DAY)
+q = quiet['accounts'][0]
+ok('spend with no sales', q['spend'], 800)
+ok('panel CPT', q['panel'], 0)
+ok('real CPT', q['real'], 0)
+
+head('2j. no data at all is an empty tree, not an exception')
+ok('empty', build_hourly_cpt([], None, DAY)['accounts'], [])
+
+head('2k. an hour Meta did not spend in is absent, not a zero row')
+ok('MA1 has 2 hours only', len(ma1['hours']), 2)
+
+
+# ── 3. the table the page draws ────────────────────────────────────────
+head('3. the hourly table has as many cells as it has headers')
+src = open('app.py', encoding='utf-8').read()
+
+HEADERS = ['Account / Hour / State', 'Spend', 'Purch', 'Units',
+           'Panel CPT', 'Real CPT']
+for th in HEADERS:
+    ok(f'header {th!r} present', f'<th>{th}</th>' in src
+       or f'<th class="num">{th}</th>' in src, True)
+
+# cells() emits five <td>, and every row prepends exactly one label cell.
+ok('cells() emits 5 tds', src.count("`<td class=\"num\">${R(c.spend)}</td>` +"), 2)
+for cls in ['hc-acc', 'hc-hr', 'hc-st']:
+    ok(f'{cls} row exists', f'class="{cls}' in src, True)
+ok('hourly section mounted', 'id="cptHourly"' in src, True)
+ok('route called', "'/api/cpt/hourly?dates='" in src, True)
+ok('route served', "@app.route('/api/cpt/hourly')" in src, True)
+ok('toggle bound once', 'window.__hcBound' in src, True)
+ok('state rows carry both account and hour class',
+   'class="hc-st a${aid} h${hid}"' in src, True)
+ok('hour row tested before account row', src.index(".closest('.hc-hr')")
+   < src.index(".closest('.hc-acc')"), True)
+
+head('3b. purchases ride along in the hourly Meta call')
+df = open('data_fetch.py', encoding='utf-8').read()
+ok('actions requested', 'spend,actions' in df, True)
+# Account-level CVR, campaign-level insights, and now the hourly call --
+# all three count the same event, so an hour's purchases add up to the
+# day's instead of being a different number that looks like the same one.
+ok('same action type as the account figures',
+   df.count("offsite_conversion.fb_pixel_purchase"), 3)
+ok("purchases on the row", "'purchases': purchases," in df, True)
+
+head('3c. the hourly fetch is shared with the Delta tab, not repeated')
+ok('one cached fetch', src.count('def _hourly_day(') == 1, True)
+ok('delta uses it', '    hourly_spend = _hourly_day(date_str)' in src, True)
+ok('direct call gone from delta',
+   src.count('fetch_meta_spend_hourly(date_str)'), 1)
+
+
+print()
+if FAILED:
+    print(f"FAILED ({len(FAILED)}):")
+    for f in FAILED:
+        print('  -', f)
+    sys.exit(1)
+print('hourly CPT holds, and FA3 reports by state')

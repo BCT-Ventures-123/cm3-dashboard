@@ -14,7 +14,8 @@ load_dotenv()
 
 from config import API_SECRET, ACCOUNTS, NAME_TO_CM3
 from data_fetch import fetch_meta_spend, fetch_meta_spend_hourly, fetch_shopify_orders, fetch_meta_cvr, fetch_meta_campaign_insights
-from cm3_engine import build_campaign_dict, process_orders, build_tables, build_delta_tables
+from cm3_engine import (build_campaign_dict, process_orders, build_tables,
+                        build_delta_tables, build_hourly_cpt)
 
 app = Flask(__name__)
 
@@ -150,14 +151,42 @@ def _get_shared_data(date_str):
         return data
 
 
+_hourly = {}
+_hourly_lock = threading.Lock()
+
+
+def _hourly_day(date_str):
+    """Meta's hourly rows for a date, fetched once and shared.
+
+    The Delta tab and the CPT tab's hourly section want the same rows out
+    of the same (expensive) call -- one request per account, paged. Before
+    this, opening both tabs fetched everything twice.
+    """
+    with _hourly_lock:
+        hit = _hourly.get(date_str)
+        if hit and (time.time() - hit['ts']) < CACHE_TTL:
+            return hit['data']
+
+    print(f"[Hourly] Fetching hourly spend for {date_str}...")
+    rows = fetch_meta_spend_hourly(date_str)
+    print(f"[Hourly] Hourly spend rows: {len(rows)}")
+    with _hourly_lock:
+        _hourly[date_str] = {'data': rows, 'ts': time.time()}
+    return rows
+
+
+def _forget_hourly(dates):
+    with _hourly_lock:
+        for d in dates:
+            _hourly.pop(d, None)
+
+
 def _run_delta(date_str=None, shared=None):
     now = _ist_now()
     if date_str is None:
         date_str = now.strftime('%Y-%m-%d')
 
-    print(f"[Delta] Fetching hourly spend for {date_str}...")
-    hourly_spend = fetch_meta_spend_hourly(date_str)
-    print(f"[Delta] Hourly spend rows: {len(hourly_spend)}")
+    hourly_spend = _hourly_day(date_str)
 
     if shared is None:
         shared = _get_shared_data(date_str)
@@ -457,6 +486,55 @@ def get_cpt(dates=None, fresh=False):
     return data
 
 
+def _run_hourly_cpt(dates):
+    """The hourly CPT tree for each requested date.
+
+    Kept out of /api/cpt and served on its own so the account table --
+    which people read far more often -- still paints at the speed it does
+    today. The hourly breakdown costs one paged Meta request per account
+    PER DATE, so folding it into the main call would have made the whole
+    tab up to three times slower for everybody.
+    """
+    out = []
+    for d in dates:
+        shared = _get_shared_data(d)
+        tree = build_hourly_cpt(_hourly_day(d), shared['today_df'], d)
+        dt = datetime.strptime(d, '%Y-%m-%d')
+        tree['date'] = d
+        tree['label'] = f"{dt.day} {dt.strftime('%b')}"
+        out.append(tree)
+    return {'days': out}
+
+
+def get_hourly_cpt(dates=None, fresh=False):
+    """Hourly CPT for a list of dates (defaults to yesterday + today)."""
+    now = _ist_now()
+    if not dates:
+        today = now.strftime('%Y-%m-%d')
+        yest = (now - timedelta(days=1)).strftime('%Y-%m-%d')
+        dates = [yest, today]
+
+    dates = sorted(dict.fromkeys(dates))[:CVR_MAX_DATES]
+
+    if fresh:
+        with _shared_lock:
+            for d in dates:
+                _shared.pop(d, None)
+        _forget_hourly(dates)
+
+    cache_key = 'cpth_' + ','.join(dates)
+    if not fresh:
+        with _cache_lock:
+            cached = _cache.get(cache_key)
+            if cached and (time.time() - cached['ts']) < CACHE_TTL:
+                return cached['data']
+
+    data = _run_hourly_cpt(dates)
+    with _cache_lock:
+        _cache[cache_key] = {'data': data, 'ts': time.time()}
+    return data
+
+
 DASHBOARD_HTML = r'''<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -553,6 +631,34 @@ tbody tr.fa3-head .fa3-states {
 }
 tbody tr.fa3-kid > td { background: rgba(108, 140, 255, 0.04); }
 tbody td.fa3-indent { padding-left: 32px; }
+
+/* Hourly CPT: account -> hour -> state. Two levels of the same idea as
+   the FA3 rows above, so the caret and the tinted child rows read the
+   same way in both tables. */
+tbody tr.hc-acc, tbody tr.hc-hr { cursor: pointer; }
+tbody tr.hc-acc:focus-visible, tbody tr.hc-hr:focus-visible {
+  outline: 2px solid var(--accent, #6c8cff);
+  outline-offset: -2px;
+}
+tbody tr.hc-acc .caret, tbody tr.hc-hr .caret {
+  display: inline-block;
+  transition: transform 0.12s ease;
+  opacity: 0.75;
+}
+tbody tr.hc-acc.open .caret, tbody tr.hc-hr.open .caret { transform: rotate(90deg); }
+tbody tr.hc-hr > td { background: rgba(108, 140, 255, 0.04); }
+tbody tr.hc-st > td { background: rgba(108, 140, 255, 0.08); }
+tbody td.hc-in1 { padding-left: 32px; }
+tbody td.hc-in2 { padding-left: 56px; }
+tbody tr.hc-acc > td { font-weight: 600; }
+.hc-day-title {
+  margin: 18px 0 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg2);
+}
 tfoot td { padding: 10px 12px; border-top: 2px solid var(--border); font-weight: 700; background: var(--bg3); }
 tfoot td.num { text-align: right; }
 
@@ -1178,7 +1284,115 @@ function renderCpt(d) {
           'Real CPT = spend &times; 1.18 &divide; Shopify units, the same CPT ' +
           'the AT, MT, state and account tabs show.</div>';
   html += '</div>';
+
+  // The hour-by-hour breakdown sits below the account table and fetches
+  // itself, so the table above is on screen while the slower hourly call
+  // is still running.
+  html += '<div class="section" id="cptHourly">'
+        + '<div class="section-title">Hourly CPT '
+        + '<span class="badge">by account, then state</span></div>'
+        + '<div class="loading"><div class="spinner"></div>'
+        + '<div class="loading-text">Fetching hourly figures...</div></div></div>';
+
   el.innerHTML = html;
+  loadCptHourly();
+}
+
+async function loadCptHourly() {
+  const seq = newLoad();
+  const box = document.getElementById('cptHourly');
+  if (!box) return;
+  const picked = (cptDates || []).filter(Boolean);
+  try {
+    let url = '/api/cpt/hourly?dates=' + encodeURIComponent(picked.join(','));
+    if (isFresh) url += '&fresh=1';
+    const r = await fetch(url);
+    const j = await r.json();
+    if (j.error) throw new Error(j.error);
+    if (stale(seq)) return;
+    renderCptHourly(j);
+  } catch(e) {
+    if (stale(seq)) return;
+    const b = document.getElementById('cptHourly');
+    if (b) b.innerHTML = '<div class="section-title">Hourly CPT</div>'
+      + `<div class="loading"><div class="loading-text" style="color:var(--red)">`
+      + `Hourly CPT unavailable: ${e.message}</div></div>`;
+  }
+}
+
+// Each date gets its own table. Three dates side by side would put 15
+// numeric columns on one row before any indenting, and the hourly view is
+// read down a day rather than across days.
+function renderCptHourly(d) {
+  const box = document.getElementById('cptHourly');
+  if (!box) return;
+  const R = v => v ? '\u20b9' + v.toLocaleString('en-IN') : '\u2014';
+  const gapCls = (panel, real) => {
+    if (!panel || !real) return '';
+    if (real <= panel) return 'up';
+    return real >= panel * 1.5 ? 'down' : '';
+  };
+  const cells = c =>
+    `<td class="num">${R(c.spend)}</td>` +
+    `<td class="num">${F(c.purch)}</td>` +
+    `<td class="num">${F(c.units)}</td>` +
+    `<td class="num"><b>${R(c.panel)}</b></td>` +
+    `<td class="num ${gapCls(c.panel, c.real)}"><b>${R(c.real)}</b></td>`;
+
+  const days = (d.days || []).filter(x => (x.accounts || []).length);
+  if (!days.length) {
+    box.innerHTML = '<div class="section-title">Hourly CPT</div>'
+      + '<div class="loading"><div class="loading-text">'
+      + 'No hourly data for these dates.</div></div>';
+    return;
+  }
+
+  let h = '<div class="section-title">Hourly CPT '
+        + '<span class="badge">by account, then state</span></div>';
+
+  let uid = 0;
+  for (const day of days) {
+    h += `<div class="hc-day-title">${day.label}</div>`;
+    h += '<div class="tbl-wrap"><table><thead><tr>'
+       + '<th>Account / Hour / State</th><th class="num">Spend</th>'
+       + '<th class="num">Purch</th><th class="num">Units</th>'
+       + '<th class="num">Panel CPT</th><th class="num">Real CPT</th>'
+       + '</tr></thead><tbody>';
+
+    for (const acc of day.accounts) {
+      const aid = ++uid;
+      h += `<tr class="hc-acc" data-a="${aid}" role="button" tabindex="0"`
+         + ` aria-expanded="false" title="Click to show the hours">`
+         + `<td><span class="caret">&#9656;</span> <b>${acc.account}</b></td>`
+         + cells(acc) + '</tr>';
+
+      for (const hr of acc.hours) {
+        const hid = ++uid;
+        h += `<tr class="hc-hr a${aid}" data-a="${aid}" data-h="${hid}"`
+           + ` role="button" tabindex="0" aria-expanded="false" hidden`
+           + ` title="Click to show the states">`
+           + `<td class="hc-in1"><span class="caret">&#9656;</span> ${hr.label}</td>`
+           + cells(hr) + '</tr>';
+
+        for (const st of hr.states) {
+          h += `<tr class="hc-st a${aid} h${hid}" hidden>`
+             + `<td class="hc-in2">${st.state}</td>` + cells(st) + '</tr>';
+        }
+      }
+    }
+
+    h += '</tbody>';
+    if (day.totals) {
+      h += '<tfoot><tr><td><b>Total</b></td>' + cells(day.totals) + '</tr></tfoot>';
+    }
+    h += '</table></div>';
+  }
+
+  h += '<div style="margin-top:8px;font-size:0.75rem;color:var(--fg2)">'
+     + 'Same two CPTs as the table above, split by the hour Meta spent the '
+     + 'money and the hour the order came in. Click an account for its '
+     + 'hours, an hour for its states.</div>';
+  box.innerHTML = h;
 }
 
 function downloadExcel() {
@@ -1279,6 +1493,69 @@ if (!window.__fa3Bound) {
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const head = e.target.closest && e.target.closest('.fa3-head');
     if (head) { e.preventDefault(); toggle(head); }
+  });
+}
+
+// Hourly CPT's two levels. Delegated once, like the FA3 rows above, so a
+// re-rendered table keeps working without rebinding.
+if (!window.__hcBound) {
+  window.__hcBound = true;
+
+  const shut = (row) => {
+    row.setAttribute('aria-expanded', 'false');
+    row.classList.remove('open');
+  };
+
+  const toggleAcc = (head) => {
+    const aid = head.dataset.a;
+    const open = head.getAttribute('aria-expanded') === 'true';
+    head.setAttribute('aria-expanded', open ? 'false' : 'true');
+    head.classList.toggle('open', !open);
+    // Opening an account shows its HOURS only -- never the state rows
+    // under an hour that happened to be left open earlier, which would
+    // otherwise reappear with no hour above them to explain them.
+    document.querySelectorAll('.hc-hr.a' + aid).forEach(el => {
+      el.hidden = open;
+      if (open) shut(el);
+    });
+    document.querySelectorAll('.hc-st.a' + aid).forEach(el => { el.hidden = true; });
+    if (!open) {
+      document.querySelectorAll('.hc-hr.a' + aid).forEach(shut);
+    }
+  };
+
+  const toggleHour = (head) => {
+    const hid = head.dataset.h;
+    const open = head.getAttribute('aria-expanded') === 'true';
+    head.setAttribute('aria-expanded', open ? 'false' : 'true');
+    head.classList.toggle('open', !open);
+    document.querySelectorAll('.hc-st.h' + hid)
+            .forEach(el => { el.hidden = open; });
+  };
+
+  const hit = (t) => {
+    if (!t || !t.closest) return null;
+    // The hour row is tested first: it carries both data-a and data-h, so
+    // matching the account selector first would open the whole account
+    // every time an hour was clicked.
+    const hr = t.closest('.hc-hr');
+    if (hr) return ['h', hr];
+    const ac = t.closest('.hc-acc');
+    if (ac) return ['a', ac];
+    return null;
+  };
+
+  document.addEventListener('click', (e) => {
+    const got = hit(e.target);
+    if (!got) return;
+    got[0] === 'h' ? toggleHour(got[1]) : toggleAcc(got[1]);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const got = hit(e.target);
+    if (!got) return;
+    e.preventDefault();
+    got[0] === 'h' ? toggleHour(got[1]) : toggleAcc(got[1]);
   });
 }
 
@@ -1710,6 +1987,27 @@ def api_cpt():
     fresh = request.args.get('fresh') == '1'
     try:
         data = get_cpt(dates, fresh=fresh)
+        return jsonify(data)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/cpt/hourly')
+def api_cpt_hourly():
+    """The hour-by-hour breakdown under the CPT tab's account table.
+
+    Same date arguments and same cap as /api/cpt, so the two cannot
+    disagree about what a valid request is.
+    """
+    dates, err = _dates_from_args()
+    if err:
+        return jsonify(err[0]), err[1]
+
+    fresh = request.args.get('fresh') == '1'
+    try:
+        data = get_hourly_cpt(dates, fresh=fresh)
         return jsonify(data)
     except Exception as e:
         import traceback

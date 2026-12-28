@@ -88,12 +88,13 @@ def haversine(lat, lon, arr):
 _DELHI_RX = re.compile(r'delhi|\bdl\b|\bncr\b')
 
 
-def classify_campaign_state(name, day=None):
-    """The state a campaign's spend is filed under.
+def match_campaign_state(name, day=None):
+    """The state named in a campaign, or None if the name names no state.
 
-    `day` matters because a state can be newer than the data. Before
-    STATE_SPLIT_FROM an MP or CG campaign was reported inside MH or BR,
-    and reopening such a day must not restate it.
+    Separated from classify_campaign_state() so a caller can tell a real
+    match from the NCR default. For most accounts the default is a
+    reasonable guess; for FA3 it is the exact fault the bracket system was
+    built to avoid, so FA3 asks this function and not the one below.
     """
     t = name.lower()
     if _DELHI_RX.search(t):
@@ -101,7 +102,17 @@ def classify_campaign_state(name, day=None):
     for pat, st in CAMPAIGN_STATE_PATTERNS:
         if re.search(pat, t):
             return fold_pre_split(st, day)
-    return 'NCR'
+    return None
+
+
+def classify_campaign_state(name, day=None):
+    """The state a campaign's spend is filed under.
+
+    `day` matters because a state can be newer than the data. Before
+    STATE_SPLIT_FROM an MP or CG campaign was reported inside MH or BR,
+    and reopening such a day must not restate it.
+    """
+    return match_campaign_state(name, day) or 'NCR'
 
 
 def classify_fa3_bracket(name):
@@ -123,12 +134,38 @@ def classify_fa3_bracket(name):
 def campaign_segment(account_cm3, name, day=None):
     """The code a campaign's spend and orders are filed under.
 
-    Every account but FA3 is filed by state. FA3 is filed by bracket, and
-    its spend is redistributed to real states later from the pincodes on
-    its orders -- see split_fa3_spend().
+    Every account is filed by state when its campaign names one. FA3 is
+    the only account that can fail to: it used to run North / South
+    campaigns naming a half of the country instead of a state, and those
+    are filed by bracket and redistributed from the pincodes on their
+    orders instead -- see split_fa3_spend().
+
+    FA3 has since moved to ordinary state-named campaigns ("Karnataka
+    Camp 1 ...", "Delhi NCR 10+3D Camp 3 ..."), so it is read by state
+    too -- but only once an explicit North / South marker has been ruled
+    out. The order matters in both directions:
+
+      * Bracket first, so HISTORY DOES NOT MOVE. An old FA3 campaign can
+        name a state as well as its half ("MT NCR UP North Camp"): that
+        buy was North, and reading it as NCR would restate a past day. A
+        name saying north or south is a bracket buy whatever else it
+        mentions. No cutover date is needed, because the names themselves
+        say which era they belong to.
+      * State second, via match_campaign_state(), which returns None
+        rather than defaulting to NCR. That default is what filed the
+        whole account as Delhi before brackets existed; falling back to
+        FA3_U on no match keeps it from happening again.
+
+    Downstream this needs no other change: the pincode override in
+    process_orders() keys off `state in FA3_BRACKETS`, so a state-named
+    FA3 campaign bypasses it, and FA3 begins receiving non-UTM orders,
+    which it was excluded from only because it never matched a state.
     """
     if account_cm3 == FA3_CM3:
-        return classify_fa3_bracket(name)
+        bracket = classify_fa3_bracket(name)
+        if bracket != FA3_BRACKET_FALLBACK:
+            return bracket
+        return match_campaign_state(name, day) or FA3_BRACKET_FALLBACK
     return classify_campaign_state(name, day)
 
 
@@ -619,6 +656,136 @@ def build_campaign_dict_hourly(hourly_spend_rows, day=None):
     for r in hourly_spend_rows:
         by_hour[r['hour']].append(r)
     return {h: build_campaign_dict(rows, day) for h, rows in by_hour.items()}
+
+
+# ── Hourly CPT: account -> hour -> state ────────────────────────────────
+
+HOURLY_CPT_ACC_ORDER = ['MA1', 'MA2', 'MA3', 'MA4',
+                        'FA1', 'FA2', 'FA3', 'FA4', 'FA5']
+
+
+def hour_slot_label(h):
+    """'10-11 AM' / '11 AM-12 PM' -- the Delta tab's slot wording."""
+    a = h % 12 or 12
+    b = (h + 1) % 12 or 12
+    ap = 'AM' if h < 12 else 'PM'
+    bp = 'AM' if (h + 1) % 24 < 12 else 'PM'
+    return f"{a}\u2013{b} {ap}" if ap == bp else f"{a} {ap}\u2013{b} {bp}"
+
+
+def _cpt_node(spend, purch, units):
+    """One cell of the hourly tree. Both CPTs are derived, never summed.
+
+    A parent's CPT is its own total spend over its own total denominator,
+    not the mean of the rows underneath it -- an hour that spent Rs 20,000
+    and an hour that spent Rs 200 do not get an equal say.
+    """
+    gst = spend * 1.18
+    return {
+        'spend': round(spend),
+        'purch': int(purch),
+        'units': int(units),
+        'panel': round(gst / purch) if purch > 0 else 0,
+        'real': round(gst / units) if units > 0 else 0,
+    }
+
+
+def build_hourly_cpt(hourly_spend_rows, today_df, date_str):
+    """Panel and real CPT per hour, per account, per state.
+
+    Spend and Meta purchases come from the hourly insights call, which is
+    adset-level and carries the campaign name, so campaign_segment() puts
+    each row in a state exactly the way the Delta tab does. Units come
+    from the orders frame, which already carries the hour the order was
+    placed.
+
+    The two denominators are the same ones the account table above uses:
+    Meta purchase events for panel, Shopify units for real. So an
+    account's hours sum back to its day row rather than quietly meaning
+    something else.
+
+    One honest limitation, and it is the reason this is not run through
+    split_fa3_spend(): on dates where FA3 was still running North / South
+    campaigns its spend sits on a bracket while its orders sit on the
+    real state from the pincode, so the two cannot meet in one row. Those
+    rows are labelled with the bracket name and their units read 0. From
+    FA3's state-named campaigns onward the question does not arise -- the
+    spend lands in a real state like every other account's.
+    """
+    # Meta's side: spend and purchases per (account, state, hour).
+    spend_by = defaultdict(lambda: {'spend': 0.0, 'purch': 0})
+    for r in hourly_spend_rows:
+        cm3 = NAME_TO_CM3.get(r['account'], r['account'])
+        short = CM3_TO_SHORT.get(cm3, cm3)
+        state = campaign_segment(cm3, r.get('campaign_name', ''), date_str)
+        k = (short, r['hour'], state)
+        spend_by[k]['spend'] += r.get('spend', 0) or 0
+        spend_by[k]['purch'] += r.get('purchases', 0) or 0
+
+    # Shopify's side: units per (account, state, hour).
+    units_by = defaultdict(int)
+    if today_df is not None and len(today_df) > 0:
+        cols = today_df.columns
+        if all(c in cols for c in ('acc', 'state', 'hour', 'units')):
+            f = today_df[today_df.acc.notna()]
+            for (acc, st, hr), g in f.groupby(['acc', 'state', 'hour']):
+                short = CM3_TO_SHORT.get(acc, acc)
+                units_by[(short, int(hr), st)] += int(g.units.sum())
+
+    keys = set(spend_by) | set(units_by)
+    if not keys:
+        return {'accounts': [], 'totals': _cpt_node(0, 0, 0)}
+
+    def _raw(short, hour, state):
+        s = spend_by.get((short, hour, state), {'spend': 0.0, 'purch': 0})
+        return s['spend'], s['purch'], units_by.get((short, hour, state), 0)
+
+    # Accounts in the dashboard's usual order, then anything unexpected,
+    # so a new account appears instead of vanishing.
+    shorts = {k[0] for k in keys}
+    order = [s for s in HOURLY_CPT_ACC_ORDER if s in shorts]
+    order += sorted(s for s in shorts if s not in HOURLY_CPT_ACC_ORDER)
+
+    accounts = []
+    t_sp, t_pu, t_un = 0.0, 0, 0
+
+    for short in order:
+        a_keys = [k for k in keys if k[0] == short]
+        hours = []
+        a_sp, a_pu, a_un = 0.0, 0, 0
+
+        for hour in sorted({k[1] for k in a_keys}):
+            h_states = sorted({k[2] for k in a_keys if k[1] == hour})
+            states, h_sp, h_pu, h_un = [], 0.0, 0, 0
+            for st in h_states:
+                sp, pu, un = _raw(short, hour, st)
+                if not sp and not pu and not un:
+                    continue
+                node = _cpt_node(sp, pu, un)
+                node['state'] = STATE_LABELS.get(st, st)
+                node['code'] = st
+                states.append(node)
+                h_sp += sp; h_pu += pu; h_un += un
+            if not states:
+                continue
+            # Biggest spender first, so the hour reads top-down by size.
+            states.sort(key=lambda s: -s['spend'])
+            node = _cpt_node(h_sp, h_pu, h_un)
+            node['hour'] = hour
+            node['label'] = hour_slot_label(hour)
+            node['states'] = states
+            hours.append(node)
+            a_sp += h_sp; a_pu += h_pu; a_un += h_un
+
+        if not hours:
+            continue
+        node = _cpt_node(a_sp, a_pu, a_un)
+        node['account'] = short
+        node['hours'] = hours
+        accounts.append(node)
+        t_sp += a_sp; t_pu += a_pu; t_un += a_un
+
+    return {'accounts': accounts, 'totals': _cpt_node(t_sp, t_pu, t_un)}
 
 
 def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):

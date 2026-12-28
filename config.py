@@ -186,8 +186,12 @@ CAMPAIGN_STATE_PATTERNS = [
      r"|jabalpur", "MP"),
     (r"chhattisgarh|chattisgarh|(?<![a-z])cg(?![a-z])|raipur|bilaspur",
      "CG"),
-    (r"gujarat|gujarati|(?<![a-z])gj(?![a-z])|ahmedabad|surat|vadodara"
-     r"|rajkot|baroda", "GJ"),
+    # "gujrat" without the second "a" is how it is typed about as often
+    # as not ("GUJRAT 1+5 Camp 1 ABO ROAS 711"). Unmatched it did not
+    # leave a blank row -- it fell through to the NCR default and was
+    # reported as Delhi spend.
+    (r"gujarat|gujrat|gujarati|(?<![a-z])gj(?![a-z])|ahmedabad|surat"
+     r"|vadodara|rajkot|baroda", "GJ"),
     (r"\bhin\b|hindi\b|hindi |hindi", "NCR"),
     (r"\beng\b|english\b| eng | hin ", "NCR"),
 ]
