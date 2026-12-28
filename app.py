@@ -186,7 +186,11 @@ def _run_delta(date_str=None, shared=None):
     if date_str is None:
         date_str = now.strftime('%Y-%m-%d')
 
-    hourly_spend = _hourly_day(date_str)
+    # Spend-bearing rows only. _hourly_day() also returns rows that have
+    # a purchase but no spend, which the CPT tab needs and this does not:
+    # a zero-spend row would open a segment in a slot that never spent
+    # anything there.
+    hourly_spend = [r for r in _hourly_day(date_str) if (r.get('spend') or 0) > 0]
 
     if shared is None:
         shared = _get_shared_data(date_str)

@@ -396,16 +396,25 @@ def fetch_meta_spend_hourly(date_str):
 
             for r in data.get('data', []):
                 spend = float(r.get('spend', 0))
-                if spend > 0:
+                # Same action type the account-level CVR/CPT figures
+                # count, so an hour's purchases add up to the day's.
+                purchases = 0
+                for a in r.get('actions', []) or []:
+                    if a.get('action_type') == 'offsite_conversion.fb_pixel_purchase':
+                        purchases = int(float(a.get('value', 0) or 0))
+                        break
+                # A row with purchases but no spend is kept. An adset can
+                # record a sale in an hour it did not spend in -- a click
+                # from an earlier hour converting later -- and on
+                # 2026-12-27 dropping those rows lost 48 of MA1's 3,031
+                # purchases and 27 of FA3's 426. Keeping them makes the
+                # hourly purchases add up to the account total exactly,
+                # which is the whole point of putting the two tables on
+                # the same screen. Callers that only want spend (the
+                # Delta tab) filter these out themselves.
+                if spend > 0 or purchases > 0:
                     hour_range = r.get('hourly_stats_aggregated_by_advertiser_time_zone', '00:00:00 - 00:59:59')
                     hour = int(hour_range.split(':')[0])
-                    # Same action type the account-level CVR/CPT figures
-                    # count, so an hour's purchases add up to the day's.
-                    purchases = 0
-                    for a in r.get('actions', []) or []:
-                        if a.get('action_type') == 'offsite_conversion.fb_pixel_purchase':
-                            purchases = int(float(a.get('value', 0) or 0))
-                            break
                     rows.append({
                         'account': acc['name'],
                         'campaign_name': r.get('campaign_name', ''),

@@ -168,6 +168,22 @@ ok('empty', build_hourly_cpt([], None, DAY)['accounts'], [])
 head('2k. an hour Meta did not spend in is absent, not a zero row')
 ok('MA1 has 2 hours only', len(ma1['hours']), 2)
 
+head('2l. a purchase in an hour with no spend still counts')
+# An adset can record a sale in an hour it did not spend in -- a click
+# from an earlier hour converting later. Dropping those rows cost MA1 48
+# of its 3,031 purchases on 2026-12-27 and FA3 27 of its 426, which would
+# have made every hourly panel CPT read high against the table above it.
+late = build_hourly_cpt(
+    [dict(account='Jaadu Diet', campaign_name='Maharashtra Camp 1',
+          spend=1000.0, purchases=8, hour=9),
+     dict(account='Jaadu Diet', campaign_name='Maharashtra Camp 1',
+          spend=0.0, purchases=2, hour=10)],
+    pd.DataFrame(columns=['acc', 'state', 'hour', 'units']), DAY)
+la = late['accounts'][0]
+ok('both hours kept', [h['hour'] for h in la['hours']], [9, 10])
+ok('purchases add up', la['purch'], 10)
+ok('the spendless hour has no CPT', la['hours'][1]['panel'], 0)
+
 
 # ── 3. the table the page draws ────────────────────────────────────────
 head('3. the hourly table has as many cells as it has headers')
@@ -202,9 +218,14 @@ ok('same action type as the account figures',
    df.count("offsite_conversion.fb_pixel_purchase"), 3)
 ok("purchases on the row", "'purchases': purchases," in df, True)
 
+head('3b2. the zero-spend row is kept here and filtered out for Delta')
+ok('kept on fetch', 'if spend > 0 or purchases > 0:' in df, True)
+ok('Delta takes spend-bearing rows only',
+   "if (r.get('spend') or 0) > 0]" in src, True)
+
 head('3c. the hourly fetch is shared with the Delta tab, not repeated')
 ok('one cached fetch', src.count('def _hourly_day(') == 1, True)
-ok('delta uses it', '    hourly_spend = _hourly_day(date_str)' in src, True)
+ok('delta uses it', '_hourly_day(date_str)' in src, True)
 ok('direct call gone from delta',
    src.count('fetch_meta_spend_hourly(date_str)'), 1)
 
