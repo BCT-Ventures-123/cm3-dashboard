@@ -283,6 +283,16 @@ ok('exactly one caller forces it',
    src.count('_get_shared_data(date_str, force=True)'), 1)
 ok('yesterday is not refetched per load',
    '_get_orders(yest_str)' in src, True)
+# get_cm3() must not short-circuit on its own cache either, or
+# _run_cm3() -- and the force=True inside it -- never runs. That was
+# invisible while CACHE_TTL was 0 and the read could never hit: with a
+# real TTL a second AT load returned in 0.05s from a 30-second-old
+# fetch, which is the one thing these two tables must not do.
+_g = src.split('def get_cm3')[1].split('def get_delta')[0]
+ok('AT/MT has no cache read', '_cache.get(date_str)' in _g, False)
+ok('AT/MT always rebuilds', 'data = _run_cm3(date_str)' in _g, True)
+ok('but still stores, for the P&L and Excel',
+   "_cache[date_str] = {'data': data" in _g, True)
 
 head('3c. the hourly fetch is shared with the Delta tab, not repeated')
 ok('one cached fetch', src.count('def _hourly_day(') == 1, True)

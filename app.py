@@ -257,6 +257,23 @@ def _run_delta(date_str=None, shared=None):
 
 
 def get_cm3(date_str=None, fresh=False):
+    """The AT / MT tables. Built fresh on every call, deliberately.
+
+    There is no cache read here, and that is the point: AT and MT are
+    read while campaigns are being changed, so they are the one place in
+    the dashboard that must not serve a figure it fetched earlier.
+
+    This used to read _cache first. That was harmless only while
+    CACHE_TTL was 0 and the read could never hit; the moment the TTL
+    became real, this outer cache answered first and _run_cm3() -- and
+    with it the force=True that makes the fetch live -- never ran at all.
+    A second load came back in 0.05s from figures fetched 30 seconds
+    earlier, which is exactly what these two tables must not do.
+
+    The result is still STORED, because the P&L and the Excel export
+    read the computed tables back out of _cache rather than rebuilding
+    them.
+    """
     now = _ist_now()
     if date_str is None:
         date_str = now.strftime('%Y-%m-%d')
@@ -264,12 +281,6 @@ def get_cm3(date_str=None, fresh=False):
     if fresh:
         with _shared_lock:
             _shared.pop(date_str, None)
-
-    if not fresh:
-        with _cache_lock:
-            cached = _cache.get(date_str)
-            if cached and (time.time() - cached['ts']) < CACHE_TTL:
-                return cached['data']
 
     data = _run_cm3(date_str)
     with _cache_lock:
