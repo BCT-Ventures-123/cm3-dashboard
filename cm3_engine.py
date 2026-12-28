@@ -131,6 +131,53 @@ def classify_fa3_bracket(name):
     return FA3_BRACKET_FALLBACK
 
 
+def resolve_kind(adset_name, campaign_name):
+    """Arjuna Tea or Milk Tea, read from the AD SET first.
+
+    Milk Tea used to be a campaign: a campaign called "MT ..." held MT ad
+    sets and nothing else, so the campaign name was enough. It is now run
+    as ad sets inside ordinary state-named campaigns -- "MT KAVACH Hindi
+    Series 1" sitting inside "Delhi Main 5 Camp 2 ABO ROAS 711" -- and on
+    2026-12-28 there was not a single MT-named campaign left in any of
+    the nine accounts. Reading the campaign alone therefore reported MT
+    as spending nothing while it was spending, and filed every rupee of
+    it under Arjuna Tea.
+
+    The ad set decides, and the campaign is consulted only when the ad
+    set name says nothing. That ordering is what keeps history intact: an
+    old MT campaign had no MT in its ad set names, so it still resolves
+    through the campaign and past days report exactly what they did
+    before. No cutover date is needed -- the names say which era they
+    belong to, the same way FA3's brackets do.
+
+    Ad level is deliberately not consulted. Across 625 ad sets and 6,728
+    ads on 2026-12-27/28, no ad set mixed AT and MT ads, so the ad adds
+    nothing the ad set does not already say -- and ad-level spend is an
+    order of magnitude more rows to fetch and hold.
+    """
+    if adset_name and _MILK_RX.search(str(adset_name)) \
+            and not _CORE_RX.search(str(adset_name)):
+        return 'milk'
+    if adset_name and _CORE_RX.search(str(adset_name)):
+        return 'core'
+    return classify_campaign_kind(campaign_name)
+
+
+def build_adset_kinds(spend_rows):
+    """ad_set id -> 'milk' / 'core', for orders that carry one.
+
+    Orders name their ad set in utm_term, so this is what lets an order
+    land in the same bucket as the money that bought it.
+    """
+    out = {}
+    for r in spend_rows:
+        aid = r.get('adset_id')
+        if aid:
+            out[str(aid)] = resolve_kind(r.get('adset_name', ''),
+                                         r.get('campaign_name', ''))
+    return out
+
+
 def campaign_segment(account_cm3, name, day=None):
     """The code a campaign's spend and orders are filed under.
 
@@ -378,8 +425,17 @@ def build_campaign_dict(spend_rows, day=None):
         acc_name = r['account']
         cm3_acc = NAME_TO_CM3.get(acc_name, acc_name)
         state = campaign_segment(cm3_acc, r['campaign_name'], day)
-        kind = classify_campaign_kind(r['campaign_name'])
+        # The ad set decides the product; the campaign still decides the
+        # state, because that is what the two names actually carry. A row
+        # that already resolved its kind (the hourly rows do, at fetch
+        # time) keeps it rather than being re-read from a name it no
+        # longer has.
+        kind = r.get('kind') or resolve_kind(r.get('adset_name', ''),
+                                             r['campaign_name'])
 
+        # Already keyed by kind, so one campaign running both an AT and an
+        # MT ad set produces one row of each instead of one of them
+        # swallowing the other.
         key = (cid, kind)
         if key not in campaigns:
             campaigns[key] = {
@@ -395,7 +451,7 @@ def build_campaign_dict(spend_rows, day=None):
     return result
 
 
-def process_orders(orders_data, campaign_list, date_str):
+def process_orders(orders_data, campaign_list, date_str, adset_kinds=None):
     """Process Shopify orders and match to campaigns.
     Returns DataFrame of matched orders.
     """
@@ -459,20 +515,50 @@ def process_orders(orders_data, campaign_list, date_str):
     # UTM matching
     rx = re.compile(r'(?:utm_campaign|campaign_id|utm_id)[:=]\s*(\d+)')
     df['cid'] = df['Note Attributes'].apply(lambda s: (rx.search(str(s)).group(1) if rx.search(str(s)) else None))
+    # Meta's dynamic UTMs put the ad set in utm_term and the ad in
+    # utm_content, both alongside the campaign in Note Attributes
+    # ("utm_term:120253030047660015"). Checked against Meta: utm_term
+    # resolves to an ad set name and utm_content to an ad name. This is
+    # what lets an order land in the same product bucket as the ad set
+    # whose money brought it, now that MT is an ad set rather than a
+    # campaign. utm_content is deliberately not read -- no ad set mixes
+    # AT and MT ads, so the ad says nothing the ad set has not said.
+    rx_adset = re.compile(r'utm_term[:=]\s*(\d+)')
+    df['adset_id'] = df['Note Attributes'].apply(
+        lambda s: (rx_adset.search(str(s)).group(1)
+                   if rx_adset.search(str(s)) else None))
     df['cid_known'] = df.cid.isin(CID)
     df['acc'] = df.cid.map(lambda c: CID[c][1] if c in CID else None)
     df['state'] = df.cid.map(
         lambda c: fold_pre_split(CID[c][2], date_str) if c in CID else None)
     df['src'] = np.where(df.cid.isna(), 'non-utm', np.where(df.cid_known, 'utm', 'unknown-cid'))
 
-    # The campaign decides the bucket: an order attributed to a campaign is
-    # counted under that campaign's kind whichever product was bought, so a
-    # Black Leaf order on an Arjuna Tea campaign reports under Arjuna Tea.
-    # Unmatched orders keep the kind implied by the product they contain.
+    # The ad that brought the order decides the bucket, whichever product
+    # was bought, so a Black Leaf order on an Arjuna Tea ad set reports
+    # under Arjuna Tea. Unmatched orders keep the kind implied by the
+    # product they contain.
+    #
+    # Three sources, most specific first:
+    #   1. the order's AD SET, which is where MT now lives
+    #   2. its campaign, for an order whose ad set we did not fetch
+    #      (a campaign paused earlier in the day, say)
+    #   3. the product in the cart, for an order with no UTMs at all
+    #
+    # The campaign step reads the campaign NAME rather than CID[c][3].
+    # Now that kind is per ad set, one campaign can appear in the list
+    # twice -- once AT, once MT -- and CID is keyed by campaign id alone,
+    # so whichever row happened to be built last would have decided it.
+    # The name is unambiguous and cannot flip between runs.
     df['product_kind'] = df['kind']
     if df.cid_known.any():
         df.loc[df.cid_known, 'kind'] = df.loc[df.cid_known, 'cid'].map(
-            lambda c: CID[c][3])
+            lambda c: classify_campaign_kind(CID[c][6]))
+
+    if adset_kinds:
+        known_adset = df.adset_id.isin(adset_kinds)
+        if known_adset.any():
+            df.loc[known_adset, 'kind'] = df.loc[known_adset, 'adset_id'].map(
+                adset_kinds)
 
     # Pincode-based allocation for non-UTM orders
     pg = get_pincode_db()
@@ -832,7 +918,10 @@ def build_delta_tables(today_df, hourly_spend_rows, campaign_list, today_str):
     for r in hourly_spend_rows:
         cm3_acc = NAME_TO_CM3.get(r['account'], r['account'])
         state = campaign_segment(cm3_acc, r['campaign_name'], today_str)
-        kind = classify_campaign_kind(r['campaign_name'])
+        # The fetch already resolved this from the ad set name; falling
+        # back to the campaign only matters for a caller that built rows
+        # some other way (a test, or an older cached payload).
+        kind = r.get('kind') or classify_campaign_kind(r['campaign_name'])
         hourly_spend[r['hour']][(cm3_acc, state, kind)] += r['spend']
 
     # Spread FA3's bracket spend to real states hour by hour, using that

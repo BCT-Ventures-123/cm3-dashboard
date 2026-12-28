@@ -5,6 +5,8 @@ import requests
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from config import ACCOUNTS, META_API_BASE, SHOPIFY_STORE, SHOPIFY_TOKEN, SHOPIFY_STORES
+# cm3_engine does not import this module, so this direction is safe.
+from cm3_engine import resolve_kind
 
 _token_cache = {}
 
@@ -379,7 +381,7 @@ def _hourly_one_account(acc, date_str):
         f"{META_API_BASE}/act_{aid}/insights"
         f"?access_token={token}"
         f"&level=adset"
-        f"&fields=campaign_name,campaign_id,spend,actions"
+        f"&fields=campaign_name,campaign_id,adset_name,spend,actions"
         f"&time_range={{\"since\":\"{date_str}\",\"until\":\"{date_str}\"}}"
         f"&time_increment=1"
         f"&breakdowns=hourly_stats_aggregated_by_advertiser_time_zone"
@@ -419,12 +421,26 @@ def _hourly_one_account(acc, date_str):
                 hour_range = r.get('hourly_stats_aggregated_by_advertiser_time_zone', '00:00:00 - 00:59:59')
                 hour = int(hour_range.split(':')[0])
                 cid = r.get('campaign_id', '')
-                hit = agg.get((cid, hour))
+                # Arjuna Tea or Milk Tea is decided HERE, while the ad set
+                # name is still in hand, and the row is keyed by it. MT
+                # now runs as ad sets inside state-named campaigns, so a
+                # single campaign can hold both and collapsing per
+                # campaign alone would have merged them into whichever
+                # the campaign name happened to suggest -- which, with no
+                # MT-named campaigns left anywhere, was always AT.
+                #
+                # Keying by kind keeps the memory win: it is one of two
+                # values, and in practice a campaign's ad sets are nearly
+                # always all the same kind, so the row count barely moves.
+                kind = resolve_kind(r.get('adset_name', ''),
+                                    r.get('campaign_name', ''))
+                hit = agg.get((cid, kind, hour))
                 if hit is None:
-                    agg[(cid, hour)] = {
+                    agg[(cid, kind, hour)] = {
                         'account': acc['name'],
                         'campaign_name': r.get('campaign_name', ''),
                         'campaign_id': cid,
+                        'kind': kind,
                         'spend': spend,
                         'purchases': purchases,
                         'hour': hour,

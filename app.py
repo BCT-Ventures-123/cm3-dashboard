@@ -15,7 +15,8 @@ load_dotenv()
 from config import API_SECRET, ACCOUNTS, NAME_TO_CM3
 from data_fetch import fetch_meta_spend, fetch_meta_spend_hourly, fetch_shopify_orders, fetch_meta_cvr, fetch_meta_campaign_insights
 from cm3_engine import (build_campaign_dict, process_orders, build_tables,
-                        build_delta_tables, build_hourly_cpt)
+                        build_delta_tables, build_hourly_cpt,
+                        build_adset_kinds)
 
 app = Flask(__name__)
 
@@ -74,7 +75,8 @@ def _run_cm3(date_str=None):
     # it current on its own slower cycle.
     print(f"[CM3] Yesterday orders for {yest_str} (cached if warm)...")
     yest_orders = _get_orders(yest_str)
-    yest_df = process_orders(yest_orders, campaigns, yest_str)
+    yest_df = process_orders(yest_orders, campaigns, yest_str,
+                             shared.get('adset_kinds'))
     print(f"[CM3] Yesterday matched: {len(yest_df)}")
 
     tables = build_tables(today_df, yest_df, spend, campaigns, date_str, yest_str)
@@ -199,9 +201,17 @@ def _get_shared_data(date_str, force=False):
         # The day decides whether MP/CG are their own states yet; before
         # STATE_SPLIT_FROM their spend is filed where it was reported.
         campaigns = build_campaign_dict(spend, date_str)
+        # Which ad set is Milk Tea and which is Arjuna Tea. Orders name
+        # their ad set in utm_term, so this is what puts an order in the
+        # same bucket as the money that bought it, now that MT runs as ad
+        # sets inside state-named campaigns rather than as its own
+        # campaigns.
+        adset_kinds = build_adset_kinds(spend)
         today_orders = _get_orders(date_str)
-        today_df = process_orders(today_orders, campaigns, date_str)
-        data = {'spend': spend, 'campaigns': campaigns, 'today_orders': today_orders, 'today_df': today_df}
+        today_df = process_orders(today_orders, campaigns, date_str, adset_kinds)
+        data = {'spend': spend, 'campaigns': campaigns,
+                'adset_kinds': adset_kinds,
+                'today_orders': today_orders, 'today_df': today_df}
 
         with _shared_lock:
             _shared[date_str] = {'data': data, 'gen': gen + 1, 'ts': time.time()}

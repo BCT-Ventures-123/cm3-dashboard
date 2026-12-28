@@ -242,8 +242,15 @@ head('3b4. rows are collapsed per campaign-hour, not kept per adset')
 # campaign_id, build_delta_tables() by (account, state, kind),
 # build_hourly_cpt() by (account, hour, state). Holding the detail is
 # what ran the container out of its 1 GiB and killed it mid-request.
-ok('aggregated on arrival', "agg[(cid, hour)] = {" in df, True)
-ok('adset fields not even requested', 'adset_name' in df.split('def _hourly_one_account')[1].split('def fetch_meta_spend_hourly')[0], False)
+ok('aggregated on arrival', "agg[(cid, kind, hour)] = {" in df, True)
+# The ad set NAME is fetched, because Milk Tea is an ad set now and the
+# kind has to be read while the name is still in hand. It is not kept on
+# the row: the resolved kind is, which is one of two values instead of a
+# string per ad set, so the collapse still holds.
+_fn = df.split('def _hourly_one_account')[1].split('def fetch_meta_spend_hourly')[0]
+ok('ad set name is fetched', 'adset_name' in _fn, True)
+ok('but not stored on the row', "'adset_name':" in _fn, False)
+ok('the resolved kind is stored', "'kind': kind," in _fn, True)
 ok('spend accumulates', "hit['spend'] += spend" in df, True)
 ok('purchases accumulate', "hit['purchases'] += purchases" in df, True)
 
