@@ -22,10 +22,26 @@ app = Flask(__name__)
 _cache = {}
 _cache_lock = threading.Lock()
 
-# Caching is off: every request gets live Meta and Shopify figures. The dicts
-# stay so that single-flight can hand a waiting caller the result of the fetch
-# it waited on, which is not the same as reuse -- see _fresh_for() below.
-CACHE_TTL = 0
+# How long a cached figure may be served for. This used to be 0 -- every
+# request fetched all nine Meta accounts and the Shopify day afresh, which
+# is fine for one reader and not for the five to ten people who have this
+# open at once: ten page loads meant ten full refetches, each holding its
+# own copy in memory. That is what ran the container out of its 1 GiB.
+#
+# The TTL is deliberately longer than the warmer's cycle (below), so a
+# cached figure is replaced by a newer one rather than expiring and making
+# some unlucky reader wait for Meta. If the warmer stops, the TTL is the
+# backstop: after it, the next request fetches for real.
+CACHE_TTL = int(os.getenv('CM3_CACHE_TTL', '600'))
+
+# How often the background warmer refreshes. Today moves, so it is redone
+# every few minutes; yesterday is closed and only its late-settling tail
+# changes, so it is left much longer. Meta files a purchase against the
+# hour that earned it and keeps adjusting for an hour or two afterwards,
+# so chasing a fresher figure than this buys nothing real.
+WARM_TODAY_SECONDS = int(os.getenv('CM3_WARM_TODAY', '180'))
+WARM_YESTERDAY_SECONDS = int(os.getenv('CM3_WARM_YESTERDAY', '900'))
+WARM_ENABLED = os.getenv('CM3_WARM', '1') != '0'
 
 def _ist_now():
     from datetime import timezone
@@ -114,7 +130,12 @@ _orders_lock = threading.Lock()
 
 
 def _get_orders(date_str):
-    """Live Shopify orders for a date, with concurrent callers deduplicated."""
+    """Shopify orders for a date, cached for CACHE_TTL then refetched."""
+    with _orders_lock:
+        hit = _orders.get(date_str)
+        if hit and (time.time() - hit.get('ts', 0)) < CACHE_TTL:
+            return hit['data']
+
     gen = _generation(_orders, _orders_lock, date_str)
     with _flight(f'orders_{date_str}'):
         shared = _fetched_since(_orders, _orders_lock, date_str, gen)
@@ -124,12 +145,23 @@ def _get_orders(date_str):
 
         data = fetch_shopify_orders(date_str)
         with _orders_lock:
-            _orders[date_str] = {'data': data, 'gen': gen + 1}
+            _orders[date_str] = {'data': data, 'gen': gen + 1, 'ts': time.time()}
         return data
 
 
 def _get_shared_data(date_str):
-    """Fetch spend + orders once, share between CM3 and Delta."""
+    """Spend + orders for a date, shared between CM3, Delta and CPT.
+
+    Served from the last fetch while it is inside CACHE_TTL. Without that
+    check this returned fresh figures to every caller individually, so
+    the background warmer could not help anybody: each reader still paid
+    for the whole fetch themselves.
+    """
+    with _shared_lock:
+        hit = _shared.get(date_str)
+        if hit and (time.time() - hit.get('ts', 0)) < CACHE_TTL:
+            return hit['data']
+
     gen = _generation(_shared, _shared_lock, date_str)
     with _flight(f'shared_{date_str}'):
         shared = _fetched_since(_shared, _shared_lock, date_str, gen)
@@ -147,7 +179,7 @@ def _get_shared_data(date_str):
         data = {'spend': spend, 'campaigns': campaigns, 'today_orders': today_orders, 'today_df': today_df}
 
         with _shared_lock:
-            _shared[date_str] = {'data': data, 'gen': gen + 1}
+            _shared[date_str] = {'data': data, 'gen': gen + 1, 'ts': time.time()}
         return data
 
 
@@ -537,6 +569,91 @@ def get_hourly_cpt(dates=None, fresh=False):
     with _cache_lock:
         _cache[cache_key] = {'data': data, 'ts': time.time()}
     return data
+
+
+# ── Background warmer ──────────────────────────────────────────────────
+#
+# Five to ten people read this dashboard at the same time. Before this,
+# every one of their page loads fetched all nine Meta accounts and the
+# Shopify day from scratch, so ten readers meant ten full fetches -- slow
+# for them, heavy on the Meta API, and enough concurrent copies in memory
+# to get the container killed.
+#
+# The warmer turns that round: one thread keeps the figures current and
+# every reader is served from memory in milliseconds. Nobody waits for
+# Meta, however many of them there are.
+#
+# Two details make it safe rather than merely fast:
+#
+#   * It refreshes INTO the cache. The old figures stay readable the whole
+#     time the new ones are being fetched, so a refresh never opens a
+#     window where a reader has to go and fetch for themselves.
+#   * _flight() already collapses concurrent fetches of the same date, so
+#     a reader who does arrive mid-refresh waits for the warmer's fetch
+#     and takes its result instead of starting a second one.
+#
+# It is started from the first request rather than at import, because
+# gunicorn --preload forks AFTER import: a thread started at import time
+# lives in the master process and no worker ever sees it.
+
+_warm_started = False
+_warm_lock = threading.Lock()
+
+
+def _warm_once(date_str, with_hourly=True):
+    """Refresh one date's figures in place. Never raises."""
+    try:
+        _get_shared_data(date_str)      # Meta spend + Shopify orders
+        if with_hourly:
+            _hourly_day(date_str)       # the hourly rows both tabs read
+    except Exception as e:
+        # A warm failure must not kill the loop. The TTL is the backstop:
+        # once the figures age out, the next reader fetches for real.
+        print(f"[Warm] {date_str} failed: {e}")
+
+
+def _warm_loop():
+    last_yest = 0.0
+    while True:
+        try:
+            now = _ist_now()
+            today = now.strftime('%Y-%m-%d')
+            yest = (now - timedelta(days=1)).strftime('%Y-%m-%d')
+
+            t0 = time.time()
+            _warm_once(today)
+            print(f"[Warm] {today} refreshed in {time.time() - t0:.0f}s")
+
+            # Yesterday is closed; only its late-settling tail moves, so
+            # it is refreshed on a much longer cycle than today's.
+            if time.time() - last_yest > WARM_YESTERDAY_SECONDS:
+                t0 = time.time()
+                _warm_once(yest)
+                last_yest = time.time()
+                print(f"[Warm] {yest} refreshed in {time.time() - t0:.0f}s")
+        except Exception as e:
+            print(f"[Warm] loop error: {e}")
+
+        time.sleep(WARM_TODAY_SECONDS)
+
+
+def _start_warmer():
+    global _warm_started
+    if not WARM_ENABLED:
+        return
+    with _warm_lock:
+        if _warm_started:
+            return
+        _warm_started = True
+    threading.Thread(target=_warm_loop, name='cm3-warm', daemon=True).start()
+    print(f"[Warm] started: today every {WARM_TODAY_SECONDS}s, "
+          f"yesterday every {WARM_YESTERDAY_SECONDS}s, TTL {CACHE_TTL}s")
+
+
+@app.before_request
+def _warm_on_first_request():
+    if not _warm_started:
+        _start_warmer()
 
 
 DASHBOARD_HTML = r'''<!DOCTYPE html>

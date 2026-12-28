@@ -107,11 +107,37 @@ threads = [threading.Thread(target=lambda: app._get_orders('2026-12-09'))
 [t.join() for t in threads]
 ok("one underlying fetch for eight callers", len(hits), 1)
 
-print("\nnothing is cached: a later request fetches again")
+# This used to assert that NOTHING was cached -- every request refetched.
+# That was right while one person read the dashboard and wrong once five
+# to ten do: ten page loads meant ten full fetches of the same figures,
+# each holding its own copy, which ran the container out of memory. The
+# figures are now cached for CACHE_TTL and a background warmer keeps them
+# current, so readers are served from memory instead of queueing behind
+# Meta. The contract that still has to hold is that the cache EXPIRES.
+print("\na second reader inside the TTL is served from memory")
 hits.clear()
+app._orders.clear()          # start cold, or both calls hit the warm entry
 app._get_orders('2026-12-09')
 app._get_orders('2026-12-09')
-ok("two sequential calls fetch twice", len(hits), 2)
+ok("one fetch serves both", len(hits), 1)
+
+print("\nbut the cache expires: it is a cache, not a snapshot")
+hits.clear()
+_saved_ttl = app.CACHE_TTL
+try:
+    app.CACHE_TTL = 0          # as if the entry had aged out
+    app._orders.clear()
+    app._get_orders('2026-12-09')
+    app._get_orders('2026-12-09')
+    ok("an aged-out entry is fetched again", len(hits), 2)
+finally:
+    app.CACHE_TTL = _saved_ttl
+
+print("\nthe warmer is not started by importing the app")
+# gunicorn --preload forks AFTER import, so a thread started at import
+# time would live in the master and no worker would ever have it.
+ok("no thread at import", app._warm_started, False)
+ok("a request starts it", callable(app._start_warmer), True)
 
 data_fetch.requests.get, data_fetch.time.sleep = _real_get, _real_sleep
 print("\nall checks passed" if not FAILS else f"\n{len(FAILS)} FAILED: {FAILS}")

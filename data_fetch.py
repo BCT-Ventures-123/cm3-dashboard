@@ -361,12 +361,25 @@ def _hourly_one_account(acc, date_str):
     if not aid or not token:
         return []
 
-    rows = []
+    # Collapsed to one row per (campaign, hour) as the pages arrive,
+    # rather than kept per adset. Nothing downstream wants adset
+    # granularity -- build_campaign_dict() aggregates by campaign_id,
+    # build_delta_tables() by (account, state, kind) and
+    # build_hourly_cpt() by (account, hour, state) -- so holding it was
+    # paying memory for a detail no caller reads.
+    #
+    # It matters because these rows are cached per date and the tab asks
+    # for two: 2026-12-28 returned about 25,000 adset-hour rows a date,
+    # and holding them in two gunicorn workers alongside pandas and the
+    # Shopify frames ran the container out of its 1 GiB. Cloud Run killed
+    # it mid-request, which reached the page as "Hourly CPT unavailable:
+    # ... Service Unavailable is not valid JSON".
+    agg = {}
     url = (
         f"{META_API_BASE}/act_{aid}/insights"
         f"?access_token={token}"
         f"&level=adset"
-        f"&fields=adset_name,adset_id,campaign_name,campaign_id,spend,actions"
+        f"&fields=campaign_name,campaign_id,spend,actions"
         f"&time_range={{\"since\":\"{date_str}\",\"until\":\"{date_str}\"}}"
         f"&time_increment=1"
         f"&breakdowns=hourly_stats_aggregated_by_advertiser_time_zone"
@@ -405,22 +418,27 @@ def _hourly_one_account(acc, date_str):
             if spend > 0 or purchases > 0:
                 hour_range = r.get('hourly_stats_aggregated_by_advertiser_time_zone', '00:00:00 - 00:59:59')
                 hour = int(hour_range.split(':')[0])
-                rows.append({
-                    'account': acc['name'],
-                    'campaign_name': r.get('campaign_name', ''),
-                    'campaign_id': r.get('campaign_id', ''),
-                    'adset_name': r.get('adset_name', ''),
-                    'adset_id': r.get('adset_id', ''),
-                    'spend': spend,
-                    'purchases': purchases,
-                    'hour': hour,
-                })
+                cid = r.get('campaign_id', '')
+                hit = agg.get((cid, hour))
+                if hit is None:
+                    agg[(cid, hour)] = {
+                        'account': acc['name'],
+                        'campaign_name': r.get('campaign_name', ''),
+                        'campaign_id': cid,
+                        'spend': spend,
+                        'purchases': purchases,
+                        'hour': hour,
+                    }
+                else:
+                    hit['spend'] += spend
+                    hit['purchases'] += purchases
 
         url = data.get('paging', {}).get('next')
         if url:
             time.sleep(0.5)
 
-    print(f"  Meta hourly: {acc['name']} done ({len(rows)} rows)")
+    rows = list(agg.values())
+    print(f"  Meta hourly: {acc['name']} done ({len(rows)} campaign-hours)")
     return rows
 
 

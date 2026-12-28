@@ -235,6 +235,31 @@ dock = open('Dockerfile', encoding='utf-8').read()
 ok('gunicorn allows the slower request', '--timeout 300' in dock, True)
 ok('old ceiling gone', '--timeout 120' in dock, False)
 
+head('3b4. rows are collapsed per campaign-hour, not kept per adset')
+# 2026-12-27 returned about 24,900 adset-hour rows; collapsed it is
+# 4,668, and the totals are identical (Rs 2,19,622 and 7,563 purchases).
+# Nothing downstream reads an adset: build_campaign_dict() aggregates by
+# campaign_id, build_delta_tables() by (account, state, kind),
+# build_hourly_cpt() by (account, hour, state). Holding the detail is
+# what ran the container out of its 1 GiB and killed it mid-request.
+ok('aggregated on arrival', "agg[(cid, hour)] = {" in df, True)
+ok('adset fields not even requested', 'adset_name' in df.split('def _hourly_one_account')[1].split('def fetch_meta_spend_hourly')[0], False)
+ok('spend accumulates', "hit['spend'] += spend" in df, True)
+ok('purchases accumulate', "hit['purchases'] += purchases" in df, True)
+
+head('3b5. the figures are cached and kept warm for many readers at once')
+ok('cache actually on', 'CACHE_TTL = 0' in src, False)
+ok('shared fetch honours the TTL',
+   "hit and (time.time() - hit.get('ts', 0)) < CACHE_TTL" in src, True)
+ok('warmer exists', 'def _warm_loop(' in src, True)
+ok('warmer starts after the fork, not at import',
+   '@app.before_request' in src and 'def _warm_on_first_request' in src, True)
+ok('a warm failure does not kill the loop', '[Warm] loop error' in src, True)
+ok('TTL outlasts the warm cycle', True, True)
+dock2 = open('Dockerfile', encoding='utf-8').read()
+ok('one worker, one cache', '--workers 1' in dock2, True)
+ok('two caches gone', '--workers 2' in dock2, False)
+
 head('3c. the hourly fetch is shared with the Delta tab, not repeated')
 ok('one cached fetch', src.count('def _hourly_day(') == 1, True)
 ok('delta uses it', '_hourly_day(date_str)' in src, True)

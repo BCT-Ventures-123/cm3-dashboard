@@ -36,17 +36,25 @@ EXPOSE 8080
 # thing that gives up first rather than gunicorn killing a worker that
 # was still doing useful work.
 #
-# Two workers, as today, but note
-# each carries its own in-memory cache -- which is one more reason the
-# CM3 figures belong in Postgres rather than in process memory.
+# ONE worker, not two, and that is the important line here. Each worker
+# carries its own in-memory cache, so two workers meant two copies of
+# every Meta and Shopify fetch -- double the memory and double the load
+# on the Meta API for the same figures. With five to ten people reading
+# at once that is what ran the container out of its memory limit.
 #
-# --preload imports the app once before forking, so pandas and numpy are
-# paid for a single time rather than per worker. That is most of the
-# cold start on Cloud Run.
+# One worker with many threads is the right shape for this app anyway:
+# the work is waiting on Meta and Shopify, not computing, so threads are
+# not fighting over the GIL, and a single process means a single cache
+# that the background warmer can keep current for everybody.
+#
+# --preload still imports the app once before forking, which is most of
+# the cold start on Cloud Run. Note the warmer thread is started from the
+# first request, not at import, precisely because preload forks after
+# import and a thread started there would stay in the master.
 CMD exec gunicorn app:app \
       --bind 0.0.0.0:$PORT \
-      --workers 2 \
-      --threads 4 \
+      --workers 1 \
+      --threads 16 \
       --timeout 300 \
       --preload \
       --access-logfile - \
