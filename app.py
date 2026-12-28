@@ -601,9 +601,18 @@ _warm_lock = threading.Lock()
 
 
 def _warm_once(date_str, with_hourly=True):
-    """Refresh one date's figures in place. Never raises."""
+    """Refresh one date's figures in place. Never raises.
+
+    These three are every expensive fetch the dashboard makes. Warm them
+    and every tab is served from memory: _get_shared_data() feeds AT, MT,
+    the state and account tables and the P&L, _account_day() feeds the
+    CVR and CPT account tables, _hourly_day() feeds Delta and the hourly
+    CPT. Leaving _account_day() out was worth 14 seconds on the CPT tab
+    even with the other two warm.
+    """
     try:
         _get_shared_data(date_str)      # Meta spend + Shopify orders
+        _account_day(date_str)          # account-level CVR / CPT figures
         if with_hourly:
             _hourly_day(date_str)       # the hourly rows both tabs read
     except Exception as e:

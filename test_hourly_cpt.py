@@ -255,6 +255,14 @@ ok('warmer exists', 'def _warm_loop(' in src, True)
 ok('warmer starts after the fork, not at import',
    '@app.before_request' in src and 'def _warm_on_first_request' in src, True)
 ok('a warm failure does not kill the loop', '[Warm] loop error' in src, True)
+# Every expensive fetch the dashboard makes, or some tab still waits:
+# shared data feeds AT/MT/state/account, _account_day the CVR and CPT
+# account tables, _hourly_day Delta and the hourly CPT. Leaving the
+# middle one out left the CPT tab at 14s with the other two warm.
+for fn in ('_get_shared_data(date_str)', '_account_day(date_str)',
+           '_hourly_day(date_str)'):
+    ok(f'warmer covers {fn}',
+       fn in src.split('def _warm_once')[1].split('def _warm_loop')[0], True)
 ok('TTL outlasts the warm cycle', True, True)
 dock2 = open('Dockerfile', encoding='utf-8').read()
 ok('one worker, one cache', '--workers 1' in dock2, True)
