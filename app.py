@@ -53,12 +53,26 @@ def _run_cm3(date_str=None):
         date_str = now.strftime('%Y-%m-%d')
     yest_str = (datetime.strptime(date_str, '%Y-%m-%d') - timedelta(days=1)).strftime('%Y-%m-%d')
 
-    shared = _get_shared_data(date_str)
+    # AT and MT are fetched live, every time, rather than read from the
+    # background warmer's copy. They are the tables people watch while
+    # they are actually changing campaigns, so "a few minutes old" is not
+    # good enough for them even though it is for the rest.
+    #
+    # The cost is honest and worth stating: this is a full Meta spend plus
+    # Shopify day on every load, so the AT / MT tabs take seconds where
+    # the others are instant. Several people opening them at the same
+    # moment still cause ONE fetch between them -- _flight() collapses
+    # concurrent callers -- so the cost is per burst, not per reader.
+    shared = _get_shared_data(date_str, force=True)
     spend = shared['spend']
     campaigns = shared['campaigns']
     today_df = shared['today_df']
 
-    print(f"[CM3] Fetching yesterday orders for {yest_str}...")
+    # Yesterday is NOT refetched per load. It is a closed day and a whole
+    # Shopify day to pull; fetching it again on every AT open would be
+    # seconds spent on figures that cannot have changed. The warmer keeps
+    # it current on its own slower cycle.
+    print(f"[CM3] Yesterday orders for {yest_str} (cached if warm)...")
     yest_orders = _get_orders(yest_str)
     yest_df = process_orders(yest_orders, campaigns, yest_str)
     print(f"[CM3] Yesterday matched: {len(yest_df)}")
@@ -149,18 +163,29 @@ def _get_orders(date_str):
         return data
 
 
-def _get_shared_data(date_str):
+def _get_shared_data(date_str, force=False):
     """Spend + orders for a date, shared between CM3, Delta and CPT.
 
     Served from the last fetch while it is inside CACHE_TTL. Without that
     check this returned fresh figures to every caller individually, so
     the background warmer could not help anybody: each reader still paid
     for the whole fetch themselves.
+
+    `force` skips the cached copy and fetches. The AT / MT tables ask for
+    it: those two are read while campaigns are being changed, so they are
+    deliberately live rather than up to a warm cycle old.
+
+    Note what force does NOT do: it does not evict first. The cached
+    figures stay readable the whole time the new ones are being fetched,
+    so a reader on another tab is never pushed into fetching for
+    themselves by somebody opening AT. And _flight() still applies, so
+    ten people opening AT at once cause one fetch between them, not ten.
     """
-    with _shared_lock:
-        hit = _shared.get(date_str)
-        if hit and (time.time() - hit.get('ts', 0)) < CACHE_TTL:
-            return hit['data']
+    if not force:
+        with _shared_lock:
+            hit = _shared.get(date_str)
+            if hit and (time.time() - hit.get('ts', 0)) < CACHE_TTL:
+                return hit['data']
 
     gen = _generation(_shared, _shared_lock, date_str)
     with _flight(f'shared_{date_str}'):
@@ -603,12 +628,19 @@ _warm_lock = threading.Lock()
 def _warm_once(date_str, with_hourly=True):
     """Refresh one date's figures in place. Never raises.
 
-    These three are every expensive fetch the dashboard makes. Warm them
-    and every tab is served from memory: _get_shared_data() feeds AT, MT,
-    the state and account tables and the P&L, _account_day() feeds the
-    CVR and CPT account tables, _hourly_day() feeds Delta and the hourly
-    CPT. Leaving _account_day() out was worth 14 seconds on the CPT tab
-    even with the other two warm.
+    These three are every expensive fetch the dashboard makes:
+    _account_day() feeds the CVR and CPT account tables, _hourly_day()
+    feeds Delta and the hourly CPT, and _get_shared_data() supplies the
+    orders frame all of those read their units from. Leaving
+    _account_day() out was worth 14 seconds on the CPT tab even with the
+    other two warm.
+
+    AT and MT are the exception and do not read this. They fetch live on
+    every load by asking _get_shared_data(force=True) -- they are watched
+    while campaigns are being changed, so they are deliberately slow and
+    current rather than instant and a few minutes old. Warming the shared
+    data still earns its keep for the other tabs, and for the stretches
+    when nobody has AT or MT open.
     """
     try:
         _get_shared_data(date_str)      # Meta spend + Shopify orders

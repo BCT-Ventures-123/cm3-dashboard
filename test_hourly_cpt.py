@@ -268,6 +268,22 @@ dock2 = open('Dockerfile', encoding='utf-8').read()
 ok('one worker, one cache', '--workers 1' in dock2, True)
 ok('two caches gone', '--workers 2' in dock2, False)
 
+head('3b6. AT and MT fetch live; the other tabs read the warm cache')
+# Deliberate split. AT and MT are watched while campaigns are being
+# changed, so they pay for a full Meta + Shopify fetch on every load
+# rather than showing figures up to a warm cycle old. force=True does
+# not evict first, so a reader on another tab is never pushed into
+# fetching by somebody opening AT, and _flight() still collapses
+# concurrent openers into one fetch between them.
+ok('shared fetch can be forced', 'def _get_shared_data(date_str, force=False)' in src, True)
+ok('the cached copy is only skipped when forced',
+   'if not force:' in src, True)
+ok('AT/MT force it', '_get_shared_data(date_str, force=True)' in src, True)
+ok('exactly one caller forces it',
+   src.count('_get_shared_data(date_str, force=True)'), 1)
+ok('yesterday is not refetched per load',
+   '_get_orders(yest_str)' in src, True)
+
 head('3c. the hourly fetch is shared with the Delta tab, not repeated')
 ok('one cached fetch', src.count('def _hourly_day(') == 1, True)
 ok('delta uses it', '_hourly_day(date_str)' in src, True)
